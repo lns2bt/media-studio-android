@@ -4,6 +4,10 @@
 
 Android version code 13. Android 10 or later.
 
+**Download** the debug-signed ARM64 APK below. SHA256SUMS contains its checksum.
+
+This release includes the 0.7 Converter redesign. Play local video with sound, trim with touch gestures or 1 ms nudges, and undo or redo edits. The export bar shows whether the selected clip will be copied or re-encoded.
+
 - Switch between filmstrip, waveform and both. Pinch to zoom and drag the overview to move through a recording.
 - Step one frame at a time, tap the video timecode for the frame number and use detected keyframes for navigation or optional snapping. IN and OUT previews use indexed timestamps when available.
 - Scrub with Media3's scrubbing mode. Open the full-screen monitor to swipe through video or pinch and pan the picture.

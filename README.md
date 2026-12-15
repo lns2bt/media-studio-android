@@ -12,7 +12,7 @@
 ![Android 10 or newer](https://img.shields.io/badge/Android-10%2B-186B59)
 [![GPL v3](https://img.shields.io/badge/license-GPLv3-405F89)](LICENSE)
 
-**[Download the ARM64 APK](https://github.com/lns2bt/media-studio-android/releases/download/v0.6/media-studio-v0.6-arm64-debug.apk)** · [User guide](docs/GUIDE.md) · [Release notes](CHANGELOG.md)
+**[Download the ARM64 APK](https://github.com/lns2bt/media-studio-android/releases/download/v0.8/media-studio-v0.8-arm64-debug.apk)** · [User guide](docs/GUIDE.md) · [Release notes](CHANGELOG.md)
 
 | <img src="docs/images/feature-extractor.svg" width="40" align="left" alt=""> **Extractor**<br>start with a link | <img src="docs/images/feature-converter.svg" width="40" align="left" alt=""> **Converter**<br>start with a file |
 | --- | --- |
@@ -33,7 +33,7 @@
 
 For video exports, choose **H.264 / MP4** or **VP9 / WebM**. **Keep original** avoids re-encoding; video cuts in this mode may start near a keyframe.
 
-### In development: 0.8
+### New in 0.8
 
 The Converter shows a filmstrip and waveform together. Step through individual frames, jump between keyframes or enable **Snap** to line up a cut. Expand the preview and pinch to inspect details. Tap **?** for gestures or see the [guide](docs/GUIDE.md#moving-around-the-editor) for precise trimming, audio comparison and preview limits.
 
@@ -43,7 +43,7 @@ Choose **Images & text** to extract photos or text from an HTTPS page. The edito
 
 ### Install or build
 
-The [latest release](https://github.com/lns2bt/media-studio-android/releases/tag/v0.6) is a **debug-signed** APK for ARM64 devices running Android 10 or later. Development and device testing have focused on the Pixel 8a. Download the APK and open it on your phone, or install via `adb install -r media-studio-v0.6-arm64-debug.apk`.
+The [latest release](https://github.com/lns2bt/media-studio-android/releases/latest) is a **debug-signed** APK for ARM64 devices running Android 10 or later. Development and device testing have focused on the Pixel 8a. Download the APK and open it on your phone, or install via `adb install -r media-studio-v0.8-arm64-debug.apk`.
 
 To build from source, use JDK 17 or 21 and Android SDK 36:
 
