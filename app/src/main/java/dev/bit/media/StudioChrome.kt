@@ -61,7 +61,7 @@ internal val LocalSnackbars = staticCompositionLocalOf<Snackbars> { error("No Sn
 internal fun ProblemNotice(problem: Problem, onUpdated: (() -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {}) {
     var details by rememberSaveable(problem.detail) { mutableStateOf(false) }
     val updating by Engine.updating.collectAsState()
-    val jobs by Jobs.state.collectAsState()
+    val running by Jobs.running.collectAsState()
     val snackbars = LocalSnackbars.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -74,7 +74,7 @@ internal fun ProblemNotice(problem: Problem, onUpdated: (() -> Unit)? = null, ac
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         actions()
-        if (problem.update) OutlinedButton(enabled = !updating && !jobs.running, onClick = {
+        if (problem.update) OutlinedButton(enabled = !updating && !running, onClick = {
             scope.launch {
                 val result = Engine.updateYtDlp(context)
                 snackbars.show(result.message)
@@ -145,15 +145,15 @@ internal object Engine {
     val versions = current.asStateFlow()
     private val busy = MutableStateFlow(false)
     val updating = busy.asStateFlow()
-    private var started = false
 
     private fun store(context: Context) = context.getSharedPreferences("engine_versions", Context.MODE_PRIVATE)
     private fun buildKey(context: Context) = context.packageManager.getPackageInfo(context.packageName, 0)
         .let { "v2-${it.longVersionCode}-${it.lastUpdateTime}" }
 
     suspend fun load(context: Context) {
-        if (started) return
-        started = true
+        // Rotation can cancel the footer's effect mid-read. Only a completed
+        // lookup should prevent the next composition from loading versions.
+        if (current.value != null) return
         val app = context.applicationContext
         val name = app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty()
         val key = buildKey(app)
@@ -196,7 +196,7 @@ internal fun VersionFooter() {
     val context = LocalContext.current
     val versions by Engine.versions.collectAsState()
     val updating by Engine.updating.collectAsState()
-    val jobs by Jobs.state.collectAsState()
+    val running by Jobs.running.collectAsState()
     val snackbars = LocalSnackbars.current
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { Engine.load(context) }
@@ -209,7 +209,7 @@ internal fun VersionFooter() {
                         Uri.parse("https://github.com/lns2bt/media-studio-android/releases")))
                 }
             }.padding(top = 8.dp), style = MaterialTheme.typography.labelSmall, color = muted, textAlign = TextAlign.Center)
-            TextButton(enabled = !updating && !jobs.running, onClick = {
+            TextButton(enabled = !updating && !running, onClick = {
                 scope.launch { snackbars.show(Engine.updateYtDlp(context).message) }
             }) {
                 if (updating) {
@@ -238,7 +238,7 @@ internal fun rememberNotificationPrompt(): (then: () -> Unit) -> Unit {
         next?.invoke()
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { finish() }
-    if (asking) AlertDialog(
+    if (asking && Build.VERSION.SDK_INT >= 33) AlertDialog(
         onDismissRequest = { asking = false; finish() },
         title = { Text("Get notified when it's saved?") },
         text = { Text("Media Studio shows the progress and lets you know when the file is in Downloads, " +

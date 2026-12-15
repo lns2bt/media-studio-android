@@ -31,4 +31,10 @@ class LinksTest {
         assertFalse(validLink("https://"))
         assertNull(firstLink("no link here"))
     }
+
+    @Test fun skipsUnreadableLinksAndStripsGermanQuotationMarks() {
+        assertNull(firstLink("https://?broken"))
+        assertEquals("https://example.com/v", firstLink("https://?broken oder „https://example.com/v“"))
+        assertEquals("https://example.com/a(b)", firstLink("((https://example.com/a(b)))!"))
+    }
 }

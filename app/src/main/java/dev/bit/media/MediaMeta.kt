@@ -3,9 +3,26 @@ package dev.bit.media
 data class Chapter(val title: String, val start: Int, val end: Int)
 
 /** One stream variant reported by yt-dlp. [bytes] is reported or derived from bitrate × duration. */
-data class SourceFormat(val height: Int?, val video: Boolean, val audio: Boolean, val bytes: Long?)
+data class SourceFormat(val height: Int?, val video: Boolean, val audio: Boolean, val bytes: Long?,
+                        val id: String? = null, val description: String = "")
 
 internal object MediaMeta {
+    /** Prefer direct HTTPS MP4 for X excerpts, but try all capped options before falling back. */
+    fun selector(mode: Mode, height: Int?, xSection: Boolean): String {
+        fun choices(cap: String): String {
+            val direct = if (xSection) "b[protocol=https][ext=mp4]$cap/" else ""
+            return direct + when (mode) {
+                Mode.BOTH -> "bv$cap+ba/b$cap"
+                Mode.VIDEO -> "bv$cap/b$cap"
+                // A section may include video; the export maps only audio.
+                Mode.AUDIO -> if (xSection) "bv+ba/b/ba" else "ba/b"
+            }
+        }
+        val fallback = choices("")
+        if (height == null || mode == Mode.AUDIO) return fallback
+        return choices("[height<=$height]") + "/" + fallback
+    }
+
     /** Distinct video heights, best first. Tiny storyboard-like variants are left out. */
     fun qualities(formats: List<SourceFormat>): List<Int> =
         formats.filter { it.video }.mapNotNull { it.height }.filter { it >= 144 }.distinct().sortedDescending()

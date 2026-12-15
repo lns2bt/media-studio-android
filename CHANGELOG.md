@@ -1,5 +1,18 @@
 # Releases
 
+## v0.6 — Web images, text and advanced editing
+
+Android version code 11. The Android 10 minimum and ARM64 build are unchanged.
+
+**Download** the debug-signed ARM64 APK below. SHA256SUMS contains its checksum.
+
+- **Extractor** can now scan an HTTPS page for image candidates and article or page text. Preview a selected image, download its original bytes or edit the extracted text and save a UTF-8 file. Direct image and plain-text links work too.
+- **Advanced stream selection** shows provider IDs, codecs, frame rates, languages and estimated sizes when available. Choose separate video and audio streams or keep automatic selection.
+- **Converter** opens images and UTF-8 text. Resize or rotate a still, save JPEG or PNG, or capture a frame near either video marker.
+- **Video and audio** support muting, audio stream copy, fixed-duration selections, looping the source preview, speed, volume, fades, resolution limits, CRF and audio bitrate. The editor remembers recent output formats by track mode.
+- **Progress** now shows elapsed time and reports gaps in engine updates. Transfers can include speed and estimated time remaining. Local reads and waveform generation report progress where measurable.
+- Fixed excess GIF palette processing, cancellation before startup, restoration during waveform analysis, malformed shared links, preview resource cleanup and resolution preference for X excerpts.
+
 ## v0.5 — GIFs, WebP and frames at the markers
 
 Android's internal version code is now 10, so earlier installations update in place.

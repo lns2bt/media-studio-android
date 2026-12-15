@@ -6,7 +6,7 @@ internal object LocalTime {
     private val pattern = Regex("""([0-9]+(?::[0-5][0-9]){0,2})(?:\.([0-9]{1,3}))?""")
 
     fun parse(input: String): Long? {
-        val match = pattern.matchEntire(input.trim()) ?: return null
+        val match = pattern.matchEntire(input.trim().replace(',', '.')) ?: return null
         var seconds = 0L
         for (part in match.groupValues[1].split(':')) {
             val n = part.toLongOrNull() ?: return null

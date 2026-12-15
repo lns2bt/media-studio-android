@@ -46,4 +46,16 @@ class MediaMetaTest {
         assertNull(LinkTime.start("https://example.com/v?t=soon"))
         assertNull(LinkTime.start("not a link"))
     }
+
+    @Test fun xExcerptsTryCappedStreamsBeforeAnyUnrestrictedVideo() {
+        for (mode in listOf(Mode.BOTH, Mode.VIDEO)) {
+            val choices = MediaMeta.selector(mode, 720, xSection = true).split("/")
+            assertEquals("b[protocol=https][ext=mp4][height<=720]", choices.first())
+            assertEquals(3, choices.takeWhile { "[height<=720]" in it }.size)
+            assertEquals("b[protocol=https][ext=mp4]", choices[3])
+        }
+        assertEquals("bv[height<=720]+ba/b[height<=720]/bv+ba/b", MediaMeta.selector(Mode.BOTH, 720, false))
+        assertEquals("ba/b", MediaMeta.selector(Mode.AUDIO, null, false))
+        assertEquals("b[protocol=https][ext=mp4]/bv+ba/b/ba", MediaMeta.selector(Mode.AUDIO, null, true))
+    }
 }

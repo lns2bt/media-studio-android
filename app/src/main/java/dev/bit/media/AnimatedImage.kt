@@ -13,10 +13,12 @@ internal object AnimatedImage {
      * so portrait phone videos stay as small as landscape ones and small sources are never
      * enlarged; `-2` keeps the other side even and the aspect ratio intact.
      */
-    fun outputArgs(format: LocalFormat, motion: Motion): List<String> {
+    fun outputArgs(format: LocalFormat, motion: Motion, durationMs: Long? = null): List<String> {
         val s = motion.size
         val scale = "scale=w=if(gte(iw\\,ih)\\,min($s\\,iw)\\,-2):h=if(gte(iw\\,ih)\\,-2\\,min($s\\,ih)):flags=lanczos"
-        val base = "fps=${motion.fps},$scale"
+        // An output -t alone lets palettegen read and buffer the entire remaining video.
+        val trim = durationMs?.let { "trim=duration=${it}ms," }.orEmpty()
+        val base = "${trim}fps=${motion.fps},$scale"
         return when (format) {
             // One palette for the whole clip, built from the pixels that change, keeps GIFs
             // sharp and small; rectangle diffing only re-encodes the moving region.

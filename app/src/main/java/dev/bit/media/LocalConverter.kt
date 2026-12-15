@@ -30,6 +30,10 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
         private set
     var wave by mutableStateOf<List<Float>>(emptyList())
         private set
+    var readStage by mutableStateOf("Reading source")
+        private set
+    var readPercent by mutableStateOf<Int?>(null)
+        private set
     var loading by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
@@ -50,36 +54,69 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
     var name by mutableStateOf<String?>(null)
     /** GIF and WebP settings; kept across files like other preferences. */
     var motion by mutableStateOf(Motion())
+    private val prefs = application.getSharedPreferences("converter", Application.MODE_PRIVATE)
+    internal var asset by mutableStateOf<AssetPreview?>(null)
+        private set
+    var edits by mutableStateOf(Edits())
+        private set
+    val defaultCrf get() = if (format == LocalFormat.VP9) 33 else 21
+    var loop by mutableStateOf(prefs.getBoolean("loop", false))
+        private set
+    fun toggleLoop() {
+        loop = !loop
+        prefs.edit().putBoolean("loop", loop).apply()
+    }
+    init { motion = Motion(prefs.getInt("size", 480), prefs.getInt("fps", 15)) }
     private var backend: Backend? = null
     private var request: Job? = null
     private var generation = 0L
 
-    fun open(source: Uri) {
+    fun open(source: Uri) = scan(source, null)
+
+    private fun scan(source: Uri, resume: Snapshot?) {
         val id = ++generation
         request?.cancel()
         backend?.cancel()
         val reader = Backend(getApplication<Application>())
         backend = reader
         uri = source
+        asset = null
         info = null
         name = null
         wave = emptyList()
+        readStage = "Reading source"
+        readPercent = null
         loading = true
         error = null
         request = viewModelScope.launch {
             try {
+                val preview = runInterruptible(Dispatchers.IO) { Assets.inspect(getApplication(), source) }
+                if (generation != id) return@launch
+                if (preview != null) {
+                    asset = preview
+                    return@launch
+                }
                 runInterruptible(Dispatchers.IO) {
                     reader.inspectLocal(source, onInfo = { result ->
                         viewModelScope.launch {
                             if (generation == id) {
                                 info = result
-                                bounds(0, result.durationMs)
-                                setTrack(!result.video)
+                                if (resume != null && resume.info == result) restoreEdits(resume)
+                                else {
+                                    bounds(0, result.durationMs)
+                                    setTrack(!result.video)
+                                }
+                            }
+                        }
+                    }, onProgress = { stage, percent ->
+                        viewModelScope.launch {
+                            if (generation == id) {
+                                readStage = stage
+                                readPercent = percent
                             }
                         }
                     }) { samples ->
-                        val snapshot = samples.toList()
-                        viewModelScope.launch { if (generation == id) wave = snapshot }
+                        viewModelScope.launch { if (generation == id) wave = samples }
                     }
                 }
             } catch (e: CancellationException) {
@@ -95,12 +132,36 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun setTrack(onlyAudio: Boolean) {
-        audioOnly = onlyAudio
-        format = ConverterOutput(info?.video == true, onlyAudio).default
+    private val preferenceKey get() = when {
+        info?.video != true -> "audio"
+        audioOnly -> "extract"
+        else -> "video"
     }
 
-    fun choose(value: LocalFormat) { format = value }
+    fun setTrack(onlyAudio: Boolean) {
+        audioOnly = onlyAudio
+        val output = ConverterOutput(info?.video == true, onlyAudio)
+        format = output.formats.firstOrNull { it.name == prefs.getString(preferenceKey, null) } ?: output.default
+        edits = Edits(crf = defaultCrf)
+    }
+
+    fun choose(value: LocalFormat) {
+        format = value
+        edits = when {
+            value.animated -> Edits()
+            value == LocalFormat.ORIGINAL -> Edits(mute = edits.mute)
+            else -> edits.copy(crf = defaultCrf, bitrate = if (value == LocalFormat.FLAC) 0 else edits.bitrate)
+        }
+    }
+
+    fun applyEdits(value: Edits) {
+        if (format == LocalFormat.ORIGINAL && value.needsEncoder)
+            format = if (audioOnly) LocalFormat.MP3 else LocalFormat.H264
+        edits = value
+    }
+
+    fun fullRange() { info?.let { bounds(0, it.durationMs) } }
+    fun duration(seconds: Int) { info?.let { bounds(start, selectionEnd(start, seconds, it.durationMs)) } }
 
     private fun bounds(a: Long, b: Long) {
         start = a
@@ -138,17 +199,18 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
     internal class Snapshot(
         val uri: Uri?, val info: LocalInfo?, val wave: List<Float>, val loading: Boolean, val error: String?,
         val start: Long, val end: Long, val from: String, val until: String, val audioOnly: Boolean,
-        val format: LocalFormat, val name: String?,
+        val format: LocalFormat, val name: String?, val edits: Edits, val asset: AssetPreview?,
     )
 
     /** Closes the file and clears the editor. A running export is not affected. */
     internal fun reset(): Snapshot {
-        val saved = Snapshot(uri, info, wave, loading, error, start, end, from, until, audioOnly, format, name)
+        val saved = Snapshot(uri, info, wave, loading, error, start, end, from, until, audioOnly, format, name, edits, asset)
         ++generation
         request?.cancel()
         backend?.cancel()
         backend = null
         uri = null
+        asset = null
         info = null
         wave = emptyList()
         loading = false
@@ -165,23 +227,32 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
 
     internal fun restore(saved: Snapshot) {
         val source = saved.uri ?: return
-        // An interrupted scan is simply repeated; the waveform cache makes this quick.
-        if (saved.loading || saved.info == null) {
-            open(source)
+        // The editor is already usable while peaks are being built. Preserve edits
+        // across a restarted scan only if the file still matches the snapshot.
+        if (saved.loading || (saved.info == null && saved.asset == null)) {
+            scan(source, saved)
             return
         }
         ++generation
         request?.cancel()
+        backend?.cancel()
+        backend = null
         uri = source
+        asset = saved.asset
         info = saved.info
         wave = saved.wave
         loading = false
         error = saved.error
+        restoreEdits(saved)
+    }
+
+    private fun restoreEdits(saved: Snapshot) {
         start = saved.start
         end = saved.end
         from = saved.from
         until = saved.until
         audioOnly = saved.audioOnly
+        edits = saved.edits
         format = saved.format
         name = saved.name
     }
@@ -208,7 +279,9 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
         val source = uri ?: return null
         val media = info ?: return null
         if (rangeError != null) return null
-        return LocalJob(source, media, start, end, format, audioOnly, name, motion)
+        prefs.edit().putString(preferenceKey, format.name).putInt("size", motion.size)
+            .putInt("fps", motion.fps).apply()
+        return LocalJob(source, media, start, end, format, audioOnly, name, motion, edits)
     }
 
     override fun onCleared() {
@@ -222,7 +295,7 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
 fun LocalConverter() {
     val model: LocalConverterModel = viewModel()
     val context = LocalContext.current
-    val status by Jobs.state.collectAsStateWithLifecycle()
+    val running by Jobs.running.collectAsStateWithLifecycle()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         // The editor is session-scoped. The export service receives its own read grant.
         if (uri != null) model.open(uri)
@@ -233,18 +306,21 @@ fun LocalConverter() {
         val info = model.info
         ElevatedCard(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (info == null) {
+                if (model.asset != null) {
                     Text("Source file", style = MaterialTheme.typography.titleMedium)
-                    Text("Choose an audio or video file to trim or convert.", style = MaterialTheme.typography.bodyMedium)
+                } else if (info == null) {
+                    Text("Source file", style = MaterialTheme.typography.titleMedium)
+                    Text("Choose audio, video, an image or a plain text file.", style = MaterialTheme.typography.bodyMedium)
                     if (model.uri == null) TrimIllustration(fromLink = false)
                 } else {
                     Text("${if (info.video) "Video" else "Audio"}  •  ${LocalTime.format(info.durationMs)}",
                         style = MaterialTheme.typography.bodyMedium)
+                    if (info.details.isNotEmpty()) Hint(info.details)
                     EditableTitle(info.title, model.name, model.preview().orEmpty(),
                         MaterialTheme.typography.titleMedium) { model.name = it }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(onClick = { picker.launch(arrayOf("audio/*", "video/*")) }) {
+                    OutlinedButton(onClick = { picker.launch(sourceTypes) }) {
                         Text(if (model.uri == null) "Choose file" else "Change file")
                     }
                     if (model.uri != null) TextButton(onClick = {
@@ -261,8 +337,8 @@ fun LocalConverter() {
                     }
                 }
                 if (model.loading) {
-                    StudioProgress(null)
-                    Text(if (info == null) "Reading source…" else "Building waveform…")
+                    StudioProgress(model.readPercent)
+                    ReadingTime(model.readStage, model.readPercent)
                 }
                 model.error?.let { message ->
                     ProblemNotice(Problems.explain(message)) {
@@ -271,6 +347,7 @@ fun LocalConverter() {
                 }
             }
         }
+        model.asset?.let { asset -> key(model.uri) { AssetEditor(model, asset, running) } }
         if (info != null) {
             OutlinedCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -289,6 +366,7 @@ fun LocalConverter() {
                     model.rangeError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         ?: Text("Selected: ${LocalTime.format(model.end - model.start)}",
                             style = MaterialTheme.typography.labelLarge)
+                    TimingControls(model, info, running)
                 }
             }
             OutlinedCard(Modifier.fillMaxWidth()) {
@@ -303,14 +381,14 @@ fun LocalConverter() {
                         }
                     }
                     LocalFormatMenu(model)
-                    if (model.format.animated) AnimatedOptions(model)
-                    if (info.video && model.format == LocalFormat.ORIGINAL &&
+                    if (model.format.animated) AnimatedOptions(model) else EditControls(model, info)
+                    if (info.video && !model.audioOnly && model.format == LocalFormat.ORIGINAL &&
                         (model.start > 0 || model.end < info.durationMs))
                         Text("Original video cuts can begin at a nearby keyframe. Choose a video codec for a precise cut.",
                             style = MaterialTheme.typography.bodySmall)
                 }
             }
-            Button(modifier = Modifier.fillMaxWidth(), enabled = model.rangeError == null && !status.running,
+            Button(modifier = Modifier.fillMaxWidth(), enabled = model.rangeError == null && !running,
                 onClick = {
                     model.job()?.let { job ->
                         DownloadService.startLocal(context, job)

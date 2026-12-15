@@ -2,7 +2,8 @@ package dev.bit.media
 
 import android.net.Uri
 
-data class LocalInfo(val title: String, val durationMs: Long, val video: Boolean, val audio: Boolean)
+data class LocalInfo(val title: String, val durationMs: Long, val video: Boolean, val audio: Boolean,
+                     val details: String = "")
 
 data class LocalJob(
     val uri: Uri,
@@ -15,6 +16,7 @@ data class LocalJob(
     val name: String? = null,
     /** Size and frame rate for GIF and animated WebP exports. */
     val motion: Motion = Motion(),
+    val edits: Edits = Edits(),
 )
 
 /** Animated image settings: [size] caps the longer side, so small videos are never enlarged. */

@@ -95,7 +95,7 @@ class MainActivity : ComponentActivity() {
 
     private fun openMedia(uri: Uri) {
         if (uri.scheme != ContentResolver.SCHEME_CONTENT) {
-            form.notify("Choose a shared audio or video file.")
+            form.notify("Choose an audio, video, image or text file.")
             return
         }
         form.destination = Destination.Converter
@@ -122,7 +122,7 @@ class MainActivity : ComponentActivity() {
             "dev.bit.media.OPEN_CONVERTER" -> form.destination = Destination.Converter
             "dev.bit.media.PICK_FILE" -> {
                 form.destination = Destination.Converter
-                if (!restoring) picker.launch(arrayOf("audio/*", "video/*"))
+                if (!restoring) picker.launch(sourceTypes)
             }
             "dev.bit.media.PASTE_LINK" -> {
                 form.destination = Destination.Extractor
@@ -134,7 +134,11 @@ class MainActivity : ComponentActivity() {
                 if (intent.action == Intent.ACTION_SEND && intent.type?.substringBefore(';') == "text/plain") {
                     form.destination = Destination.Extractor
                     val link = firstLink(intent.sharedText())
-                    if (link != null) form.editUrl(link) else form.notify("No web link found in the shared text.")
+                    if (link != null) {
+                        val web = runCatching { intent.getBooleanExtra("showWeb", false) }.getOrDefault(false)
+                        form.switchMode(web)
+                        form.editUrl(link)
+                    } else form.notify("No web link found in the shared text.")
                 } else {
                     val uri = if (intent.action == Intent.ACTION_VIEW) intent.data else runCatching {
                         @Suppress("DEPRECATION")
@@ -168,7 +172,39 @@ internal fun Mode.available(info: Info?): Boolean = when (this) {
 class MediaForm(application: Application) : AndroidViewModel(application) {
     internal var destination by mutableStateOf(Destination.Extractor)
     internal var scrollToOpenedFile by mutableStateOf(false)
+    private val prefs = application.getSharedPreferences("extractor", Context.MODE_PRIVATE)
+    internal var streams by mutableStateOf<Streams?>(null)
+
+    fun rememberOutput() {
+        prefs.edit().putBoolean("convert", convert).putInt("height", height ?: 0).apply()
+    }
+
     var initialized = false
+    internal var web by mutableStateOf(false)
+        private set
+    internal var page by mutableStateOf<WebPage?>(null)
+        private set
+
+    internal fun switchMode(useWeb: Boolean) {
+        if (web == useWeb) return
+        web = useWeb
+        streams = null
+        page = null
+        info = null
+        thumbnail = null
+        name = null
+        error = null
+        stopInspection()
+        if (!web) inspect()
+    }
+
+    internal fun cancelRead() { stopInspection(); error = "Reading cancelled." }
+
+    internal fun stopInspection() {
+        ++generation
+        stopReading()
+        loading = false
+    }
     var url by mutableStateOf("")
         private set
     var info by mutableStateOf<Info?>(null)
@@ -211,6 +247,7 @@ class MediaForm(application: Application) : AndroidViewModel(application) {
     fun editUrl(value: String) {
         if (url == value) return
         url = value
+        page = null
         info = null
         thumbnail = null
         linkStart = LinkTime.start(value)
@@ -221,8 +258,12 @@ class MediaForm(application: Application) : AndroidViewModel(application) {
         convert = false
         localTrim = false
         height = null
+        streams = null
         name = null
-        inspect()
+        if (web) {
+            stopInspection()
+            error = null
+        } else inspect()
     }
 
     fun inspect() {
@@ -234,6 +275,11 @@ class MediaForm(application: Application) : AndroidViewModel(application) {
         if (!loading) return
         request = viewModelScope.launch {
             try {
+                if (web) {
+                    val result = runInterruptible(Dispatchers.IO) { WebReader.inspect(link) }
+                    if (generation == id) page = result
+                    return@launch
+                }
                 delay(450)
                 // Each read gets its own engine so a superseded one can be stopped, not just ignored.
                 val backend = Backend(getApplication<Application>())
@@ -241,6 +287,8 @@ class MediaForm(application: Application) : AndroidViewModel(application) {
                 val result = runInterruptible(Dispatchers.IO) { backend.inspect(link) }
                 if (generation != id) return@launch
                 info = result
+                convert = prefs.getBoolean("convert", false)
+                height = prefs.getInt("height", 0).takeIf { it in result.qualities.drop(1) }
                 mode = Mode.values().firstOrNull { it.available(result) } ?: Mode.BOTH
                 if (!endEdited) until = result.duration?.let(FormTime::format).orEmpty()
                 result.thumbnail?.let { link ->
@@ -279,12 +327,14 @@ class MediaForm(application: Application) : AndroidViewModel(application) {
         val url: String, val info: Info?, val thumbnail: ImageBitmap?, val error: String?, val loading: Boolean,
         val from: String, val until: String, val endEdited: Boolean, val mode: Mode, val convert: Boolean,
         val localTrim: Boolean, val height: Int?, val name: String?, val linkStart: Int?,
+        val web: Boolean, val page: WebPage?, val streams: Streams?,
     )
 
     /** Clears the form. A running download is not affected. Returns the state for [restore]. */
     internal fun reset(): Snapshot {
         val saved = Snapshot(url, info, thumbnail, error, loading, from, until, endEdited, mode, convert,
-            localTrim, height, name, linkStart)
+            localTrim, height, name, linkStart, web, page, streams)
+        page = null
         ++generation
         stopReading()
         url = ""
@@ -299,6 +349,7 @@ class MediaForm(application: Application) : AndroidViewModel(application) {
         convert = false
         localTrim = false
         height = null
+        streams = null
         name = null
         linkStart = null
         return saved
@@ -308,6 +359,9 @@ class MediaForm(application: Application) : AndroidViewModel(application) {
         ++generation
         stopReading()
         url = saved.url
+        web = saved.web
+        page = saved.page
+        streams = saved.streams
         info = saved.info
         thumbnail = saved.thumbnail
         error = saved.error
@@ -322,7 +376,7 @@ class MediaForm(application: Application) : AndroidViewModel(application) {
         name = saved.name
         linkStart = saved.linkStart
         // Metadata that was still loading is fetched again.
-        if (saved.loading || (saved.info == null && saved.error == null)) inspect()
+        if (saved.loading || (!web && saved.info == null && saved.error == null)) inspect()
     }
 
     /** The file name the next export receives; the extension is known only for conversions. */
@@ -355,6 +409,7 @@ class MediaForm(application: Application) : AndroidViewModel(application) {
         val duration = source.duration
         val fraction = if (localTrim || duration == null) 1.0
             else ((bounds.end ?: duration) - bounds.start).toDouble() / duration
+        streams?.let { return it.bytes(mode)?.let { size -> (size * fraction).toLong() } }
         return MediaMeta.estimate(source.formats, mode, height.takeIf { mode != Mode.AUDIO }, fraction)
     }
 
@@ -363,7 +418,7 @@ class MediaForm(application: Application) : AndroidViewModel(application) {
         val bounds = range as? FormRange.Valid ?: return null
         if (!mode.available(source)) return null
         return JobSpec(normalizeLink(url), source, mode, convert, bounds.start, bounds.end,
-            localTrim && (bounds.start > 0 || bounds.end != null), height.takeIf { mode != Mode.AUDIO }, name)
+            localTrim && (bounds.start > 0 || bounds.end != null), height.takeIf { mode != Mode.AUDIO }, name, streams?.selector(mode))
     }
 }
 
@@ -371,7 +426,7 @@ class MediaForm(application: Application) : AndroidViewModel(application) {
 private fun MediaScreen(context: Context, form: MediaForm, onEdit: (Uri) -> Unit) {
     val holder = rememberSaveableStateHolder()
     val current = form.destination
-    val job by Jobs.state.collectAsStateWithLifecycle()
+    val running by Jobs.running.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val undo = remember(snackbar, scope) { Snackbars(snackbar, scope) }
@@ -403,30 +458,18 @@ private fun MediaScreen(context: Context, form: MediaForm, onEdit: (Uri) -> Unit
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 StudioLabel()
                                 Text(current.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
-                                Hint(if (current == Destination.Extractor) "Save video or audio from a link."
+                                Hint(if (current == Destination.Extractor) "Save media or text from a link."
                                     else "Change the format of a file on your device.")
                             }
                             if (current == Destination.Extractor) Extractor(context, form) else LocalConverter()
-                            if (!job.running) JobPanel(context, onEdit)
+                            if (!running) JobPanel(context, onEdit)
                             VersionFooter()
                         }
                     }
                 }
             }
             SnackbarHost(snackbar)
-            if (job.running) {
-                Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(job.stage, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
-                                style = MaterialTheme.typography.titleSmall, maxLines = 2)
-                            job.percent?.let { Text("$it%", style = MaterialTheme.typography.labelLarge) }
-                            TextButton(onClick = { DownloadService.cancel(context) }) { Text("Cancel") }
-                        }
-                        StudioProgress(job.percent)
-                    }
-                }
-            }
+            if (running) ActiveJob(context)
             if (!rail) NavigationBar(windowInsets = WindowInsets(0)) {
                 Destination.entries.forEach { item ->
                     NavigationBarItem(selected = item == current, onClick = { form.destination = item },
@@ -439,15 +482,37 @@ private fun MediaScreen(context: Context, form: MediaForm, onEdit: (Uri) -> Unit
 }
 
 @Composable
+private fun ActiveJob(context: Context) {
+    val job by Jobs.state.collectAsStateWithLifecycle()
+    if (!job.running) return
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(job.stage, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.titleSmall, maxLines = 2)
+                job.percent?.let { Text("$it%", style = MaterialTheme.typography.labelLarge) }
+                TextButton(onClick = { DownloadService.cancel(context) }) { Text("Cancel") }
+            }
+            JobTiming(job)
+            StudioProgress(job.percent)
+        }
+    }
+}
+
+@Composable
 private fun Extractor(context: Context, form: MediaForm) {
-    val status by Jobs.state.collectAsStateWithLifecycle()
+    val running by Jobs.running.collectAsStateWithLifecycle()
     val notificationPrompt = rememberNotificationPrompt()
     val info = form.info
     val rangeError = (form.range as? FormRange.Invalid)?.message
     val undo = LocalSnackbars.current
     StudioSection("Source") {
+        ChipRow {
+            FilterChip(!form.web, { form.switchMode(false) }, label = { Text("Audio & video") })
+            FilterChip(form.web, { form.switchMode(true) }, label = { Text("Images & text") })
+        }
         OutlinedTextField(form.url, form::editUrl, Modifier.fillMaxWidth(), singleLine = true,
-            label = { Text("Media link") }, placeholder = { Text("https://…") },
+            label = { Text(if (form.web) "Website or image link" else "Media link") }, placeholder = { Text("https://…") },
             trailingIcon = {
                 if (form.url.isEmpty()) TextButton(onClick = { context.pasteLink(form) }) { Text("Paste") }
                 else IconButton(onClick = {
@@ -460,11 +525,25 @@ private fun Extractor(context: Context, form: MediaForm) {
                 }) { Icon(CloseSymbol, contentDescription = "Clear link and reset Extractor") }
             })
         when {
+            form.web -> {
+                if (form.loading) {
+                    ReadingTime("Reading page")
+                    StudioProgress(null)
+                    TextButton(onClick = form::stopInspection) { Text("Cancel") }
+                } else {
+                    form.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    Hint("Scan HTML, plain text or a direct image link over HTTPS. No JavaScript runs.")
+                    Button(onClick = form::inspect, enabled = validLink(normalizeLink(form.url))) {
+                        Text(if (form.page == null) "Scan link" else "Refresh page")
+                    }
+                }
+            }
             form.loading -> {
                 Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(MaterialTheme.shapes.large)
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest))
-                Hint("Reading metadata…")
+                ReadingTime("Reading metadata")
                 StudioProgress(null)
+                TextButton(onClick = form::cancelRead) { Text("Cancel") }
             }
             form.error != null -> {
                 Text("Could not read this link", style = MaterialTheme.typography.titleMedium)
@@ -482,6 +561,10 @@ private fun Extractor(context: Context, form: MediaForm) {
                 Hint("Paste a link, or share one to Media Studio from any app.")
             }
         }
+    }
+    if (form.web) {
+        form.page?.let { page -> key(page) { WebResults(page, running) } }
+        return
     }
     StudioSection("Time range") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -519,10 +602,10 @@ private fun Extractor(context: Context, form: MediaForm) {
         Hint("Tracks")
         Column(Modifier.selectableGroup()) {
             listOf(Mode.BOTH to "Video with audio", Mode.VIDEO to "Video only", Mode.AUDIO to "Audio only")
-                .forEach { (mode, label) -> Choice(label, form.mode == mode, mode.available(info)) { form.mode = mode } }
+                .forEach { (mode, label) -> Choice(label, form.mode == mode, mode.available(info)) { form.mode = mode; form.streams = null } }
         }
         val qualities = info?.qualities.orEmpty()
-        if (form.mode != Mode.AUDIO && qualities.size > 1) {
+        if (form.streams == null && form.mode != Mode.AUDIO && qualities.size > 1) {
             HorizontalDivider()
             Hint("Quality")
             ChipRow {
@@ -532,6 +615,7 @@ private fun Extractor(context: Context, form: MediaForm) {
                 }
             }
         }
+        if (info != null) StreamPicker(form, info)
         HorizontalDivider()
         Hint("Format")
         Column(Modifier.selectableGroup()) {
@@ -539,8 +623,9 @@ private fun Extractor(context: Context, form: MediaForm) {
             Choice("Convert to ${if (form.mode == Mode.AUDIO) "MP3" else "MP4"}", form.convert) { form.convert = true }
         }
         form.estimate()?.let { Hint("About ${Formatter.formatShortFileSize(context, it)} to download") }
-        Button(modifier = Modifier.fillMaxWidth(), enabled = !status.running && form.spec() != null, onClick = {
+        Button(modifier = Modifier.fillMaxWidth(), enabled = !running && form.spec() != null, onClick = {
             form.spec()?.let {
+                form.rememberOutput()
                 DownloadService.start(context, it)
                 notificationPrompt {}
             }
@@ -578,7 +663,7 @@ private fun SourceSummary(form: MediaForm, info: Info, thumbnail: ImageBitmap?) 
 }
 
 @Composable
-private fun ChipRow(content: @Composable RowScope.() -> Unit) {
+internal fun ChipRow(content: @Composable RowScope.() -> Unit) {
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp), content = content)
 }

@@ -11,12 +11,35 @@ A two-part media toolbox for the Pixel 8a: **Extractor** saves media from shared
 
 Source formats and stream layouts vary. A section download can still transfer more data than the duration suggests, and lossless cuts can start at a nearby keyframe. The app is intended for on-demand media, not live recordings.
 
+### Exact streams and progress
+
+Under **Output → Advanced**, choose an exact source stream instead of automatic quality. When the video stream has no audio and you requested both tracks, choose a second audio stream or leave it at Best. Exact IDs apply only to this link. If a provider rejects a combination, use **Use automatic quality**. The app remembers the last conversion choice and resolution cap when that height is available again.
+
+The indicator at the bottom shows the current operation, elapsed time, and measured progress when available. Percentages and download estimates apply to the current step or stream. They can restart when the engine moves on to audio, encoding or saving. After ten seconds without a report the timer shows how long the engine has been quiet. This can happen during a network wait or a long codec operation. Cancel remains available. The foreground notification also has a timer.
+
+### Images and text from a website
+
+1. Choose **Images & text** in Extractor or in the share sheet. Paste an HTTPS web page, direct image link or plain-text link. Tap **Scan link**.
+2. **Images** lists up to 200 distinct HTTPS sources from image tags, lazy-loading attributes, responsive variants and social cover metadata. Select an entry, check its host or full URL, and turn on **Preview** if desired. Preview requests contact the selected image host. A preview is limited to 4 MiB. **Download original image** saves the original image bytes (up to 64 MiB) after checking the format.
+3. **Text** offers the first article or main section when available, plus the full page text. Edit the result and save as UTF-8 TXT. Texts over 131,072 characters have a short read-only preview and can still be saved in full.
+4. Use **Continue editing** on a saved file, or pick an image or UTF-8 text file in Converter. Rotate by 90° steps, cap the longest side and choose JPEG quality or PNG. JPEG flattens transparency onto white. Animated images export as a single still. For outputs above 16 megapixels select a smaller side. Text drafts stay in memory while switching tabs and rotating. Save before changing sources or leaving the app.
+
+HTML and plain-text scans are limited to 3 MiB. This mode reads the initial document without running JavaScript or using browser logins. Images rendered by scripts, CSS backgrounds, protected files and some hosts that require cookies may be unavailable. A failed preview does not necessarily mean the original is unavailable.
+
 ## Converter
 
 1. Open **Converter** and choose a local audio or video document using Android's file picker.
 2. Follow the waveform, preview the sound, then drag the start and end markers or enter precise times in the text fields. Video files use the same audio-only preview.
-3. Keep the original format or choose a target codec. For a video with sound, turn on **Audio only** to select MP3 and switch the output menu to audio formats.
+3. Keep the original format or choose a target codec. For a video with sound, turn on **Audio only** to switch to audio formats. MP3 is the initial default. Select **Keep original codec** to extract the audio without transcoding.
 4. Export to Downloads. The original document is never overwritten. Both destinations share the active export and its cancellation control.
+
+### Quick actions and advanced output
+
+- Tap **Full length** to reset just the markers. The duration buttons extend from the current start, stopping at the end of the source. Local times accept decimal points and commas.
+- **Loop selection** repeats the source audio. **Save frame…** exports the closest frame at the start or shortly before the end as JPEG or PNG.
+- Choose **Mute video** to remove audio. Use **Keep original codec** for stream copy. Re-encoding enables precise cuts and effects.
+- Expand **Advanced settings**. Tap a preset or **Edit** beside a parameter for a number. Speed ranges from 25% to 400%. Volume, fades in output milliseconds, audio bitrate, maximum video height and codec quality (CRF) depend on which tracks and codec you selected. A lower CRF generally yields a larger, higher quality file. Speed and filters automatically select H.264 or MP3 when starting in copy mode. Audition plays the original, so check the saved result for effects.
+- Each track mode remembers the last exported format. Loop preference and animated-image size and rate are remembered too. Effects start neutral on each new file.
 
 ### File-to-file workflow
 

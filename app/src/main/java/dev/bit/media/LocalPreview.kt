@@ -39,6 +39,18 @@ import kotlin.math.sqrt
 // No display surface: video sources are auditioned through their audio track.
 private class ClipPlayer(private val context: Context, private val uri: Uri) {
     private var player: MediaPlayer? = null
+    var loop = false
+    private var loopStart = 0L
+    private fun finish() {
+        val p = player ?: return
+        if (!loop || auditioning) { stop(); return }
+        playing = false
+        position = loopStart
+        runCatching {
+            if (p.isPlaying) p.pause()
+            p.seekTo(loopStart, MediaPlayer.SEEK_CLOSEST)
+        }.onFailure { stop(); error = true }
+    }
     var active by mutableStateOf(false)
         private set
     var playing by mutableStateOf(false)
@@ -70,6 +82,7 @@ private class ClipPlayer(private val context: Context, private val uri: Uri) {
             return
         }
         val resume = position.takeIf { it in start until end } ?: start
+        loopStart = start
         play(resume, end)
     }
 
@@ -93,17 +106,17 @@ private class ClipPlayer(private val context: Context, private val uri: Uri) {
                 if (player === failed) { stop(); error = true }
                 true
             }
-            p.setOnCompletionListener { if (player === it) stop() }
+            p.setOnCompletionListener { if (player === it && playing) finish() }
             fun begin() {
                 if (player === p) {
                     p.start()
                     playing = true
                 }
             }
+            p.setOnSeekCompleteListener { begin() }
             p.setOnPreparedListener {
                 if (player === it) {
                     if (resume == 0L) begin() else {
-                        it.setOnSeekCompleteListener { begin() }
                         it.seekTo(resume, MediaPlayer.SEEK_CLOSEST)
                     }
                 }
@@ -119,7 +132,7 @@ private class ClipPlayer(private val context: Context, private val uri: Uri) {
     fun tick() {
         if (!playing) return
         position = player?.currentPosition?.toLong() ?: return
-        if (position >= limit) stop()
+        if (position >= limit) finish()
     }
 }
 
@@ -129,6 +142,7 @@ internal fun LocalPreview(model: LocalConverterModel, info: LocalInfo) {
     val context = LocalContext.current.applicationContext
     val owner = LocalLifecycleOwner.current
     val player = remember(uri) { ClipPlayer(context, uri) }
+    SideEffect { player.loop = model.loop }
     DisposableEffect(owner, player) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) player.stop()
@@ -137,8 +151,8 @@ internal fun LocalPreview(model: LocalConverterModel, info: LocalInfo) {
         onDispose { owner.lifecycle.removeObserver(observer); player.stop() }
     }
     LaunchedEffect(player, model.start, model.end, model.rangeError) { player.stop() }
-    LaunchedEffect(player, player.playing) {
-        while (player.playing) {
+    LaunchedEffect(player, player.active) {
+        while (player.active) {
             player.tick()
             delay((player.limit - player.position).coerceIn(10L, 40L))
         }
@@ -218,6 +232,7 @@ internal fun LocalPreview(model: LocalConverterModel, info: LocalInfo) {
                 else -> "Play selected audio"
             })
         }
+        FilterChip(model.loop, model::toggleLoop, label = { Text("Loop selection") })
         if (player.error) Text("Audio preview is unavailable for this file.",
             style = MaterialTheme.typography.bodySmall)
     }

@@ -56,3 +56,25 @@ Use a local video with sound, an audio-only file and a silent video. Include a r
 - Drag each waveform boundary, then edit each text field. Check that both representations agree, the range stays valid and preview playback stops at the end boundary. Rotate with a file selected.
 - Select audio only on the video; check that MP3 is selected. Export a short excerpt, pull the result from Downloads and verify that only an audio stream exists and its duration matches the selection.
 - Test one original-format export and one explicit video conversion. Check that the source is unchanged, that progress is shared when switching destinations, and that cancellation removes incomplete output.
+
+### Regression checks for sharing, cancellation and editing
+
+- Share text containing only `https://?broken`. Expect a short error and a return to the sender. Repeat with a valid URL in German quotation marks after the invalid one. The sheet should load the valid link and all controls should be reachable in landscape with large text.
+- Background the share sheet, let Android reclaim the process, and restore the task. Check that the shared link loads again. Rotating with a live process should retain the existing metadata.
+- Choose a short X/Twitter excerpt with a known 720p MP4 and a higher variant. Select 720p, export with and without sound, and check that neither video exceeds 720 pixels in height.
+- Start a long export and immediately cancel, including while a yt-dlp update is in progress. Check that the export never resumes after the update and no new file appears.
+- Open a long uncached video with audio. While the waveform is building, edit the times, name and format, then tap Reset and Undo. After the scan resumes, check that all edits remain intact.
+- From a long moving video, export 0:03–0:05 as GIF and WebP at 10 fps. Verify a two-second loop with no audio. The GIF should finish without processing the remainder of the video.
+
+### 0.6 checks
+
+| Workflow | Check |
+| --- | --- |
+| HTTPS page | Scan a page with relative images, an article and navigation. Compare Article with Full page. Edit, rotate and switch tabs. Save TXT and confirm the draft and UTF-8 accents survive. |
+| Direct image | Download a JPEG or PNG and compare its checksum with the source. Try a broken URL and a non-image response. Check that no partial export is visible. |
+| Image editing | Continue editing, rotate once, cap the longest side and save JPEG. Check orientation and dimensions. Repeat with PNG and transparency. |
+| Source streams | Compare automatic quality with an exact stream ID and with separate video/audio IDs. Verify the chosen tracks and codecs with ffprobe. |
+| Progress | Check elapsed time during analysis, per-stream percentage, transport rate and remaining time where available. Temporarily interrupt the network and check the quiet interval and cancellation. |
+| Local video | Select 5 s, export muted in original format, then copy audio only. Confirm one stream each. Export a PNG from the start marker. Loop the selected source audio and verify the end and restart. |
+| Effects | Select four seconds and export H.264 at 400%, 75% volume, 250 ms fade-in, 500 ms fade-out and a reduced height. Check for one second of synchronized audio/video. Check 25% with a short clip. |
+| Persistence | Reopen sources with and without video. Verify last format per track mode, neutral effects on new files, remembered loop preference and motion settings. |

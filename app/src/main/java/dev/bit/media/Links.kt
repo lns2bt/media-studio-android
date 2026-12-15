@@ -5,7 +5,7 @@ import java.util.Locale
 private val linkPattern = Regex("""https?://[^\s<>"]+""", RegexOption.IGNORE_CASE)
 
 /** Sentence punctuation that follows a link in shared text rather than belonging to it. */
-private const val TRAILING = ".,;:!?'\"’”»…。、，"
+private const val TRAILING = ".,;:!?'\"’”»“‘…。、，"
 private val closers = mapOf(')' to '(', ']' to '[', '}' to '{')
 
 /**
@@ -14,17 +14,23 @@ private val closers = mapOf(')' to '(', ']' to '[', '}' to '{')
  * Brackets that belong to the link, as in Wikipedia titles, are kept when balanced.
  */
 internal fun firstLink(text: String): String? {
-    var link = linkPattern.find(text)?.value ?: return null
-    while (link.isNotEmpty()) {
-        val last = link.last()
-        val opener = closers[last]
-        link = when {
-            last in TRAILING -> link.dropLast(1)
-            opener != null && link.count { it == opener } < link.count { it == last } -> link.dropLast(1)
-            else -> break
+    for (match in linkPattern.findAll(text)) {
+        val link = match.value
+        val excess = closers.mapValues { (close, open) ->
+            link.count { it == close } - link.count { it == open }
+        }.toMutableMap()
+        var end = link.length
+        while (end > 0) {
+            val last = link[end - 1]
+            val count = excess[last] ?: 0
+            if (count > 0) excess[last] = count - 1
+            else if (last !in TRAILING) break
+            end--
         }
+        val candidate = normalizeLink(link.substring(0, end))
+        if (validLink(candidate)) return candidate
     }
-    return normalizeLink(link)
+    return null
 }
 
 /** Trims the link and lowercases its scheme, which yt-dlp's site patterns expect. */

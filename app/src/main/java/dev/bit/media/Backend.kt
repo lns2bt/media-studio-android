@@ -32,6 +32,9 @@ class Backend(context: Context) {
     private val base = File(app.noBackupFilesDir, YoutubeDL.baseName)
     private val python = File(bin, "libpython.so").path
     private val active = mutableSetOf<Task>()
+    // Each reader/export owns its backend. Cancellation can arrive before session()
+    // registers a task, e.g. while an engine update holds the write lock.
+    private var cancelled = false
 
     private class Task {
         var group: Int? = null
@@ -43,6 +46,7 @@ class Backend(context: Context) {
     }
 
     fun cancel() = synchronized(active) {
+        cancelled = true
         active.forEach {
             it.cancelled = true
             it.signal.cancel()
@@ -57,15 +61,18 @@ class Backend(context: Context) {
     private fun <T> work(body: (Task, File) -> T): T {
         engineLock.readLock().lock()
         try {
-            return session(body)
+            return session(body = body)
         } finally {
             engineLock.readLock().unlock()
         }
     }
 
-    private fun <T> session(body: (Task, File) -> T): T {
+    private fun <T> session(engine: Boolean = true, body: (Task, File) -> T): T {
         val task = Task()
-        synchronized(active) { active.add(task) }
+        synchronized(active) {
+            if (cancelled) throw CancellationException()
+            active.add(task)
+        }
         val root = File(app.cacheDir, "media-extractor")
         val dir = File(root, UUID.randomUUID().toString())
         try {
@@ -82,8 +89,10 @@ class Backend(context: Context) {
                 }
                 check(dir.mkdirs()) { "Cannot create temporary storage." }
             }
-            YoutubeDL.init(app)
-            FFmpeg.init(app)
+            if (engine) {
+                YoutubeDL.init(app)
+                FFmpeg.init(app)
+            }
             task.check()
             return body(task, dir)
         } finally {
@@ -231,7 +240,15 @@ class Backend(context: Context) {
             val bitrate = f.optDouble("tbr").takeIf { it.isFinite() && it > 0 }
             val bytes = f.optLong("filesize").takeIf { it > 0 } ?: f.optLong("filesize_approx").takeIf { it > 0 }
                 ?: if (bitrate != null && seconds != null) (bitrate * 125 * seconds).toLong() else null
-            variants += SourceFormat(f.optInt("height").takeIf { it > 0 }, hasVideo, hasAudio, bytes)
+            val height = f.optInt("height").takeIf { it > 0 }
+            val description = listOfNotNull(f.text("ext"), height?.let { "${it}p" },
+                f.optInt("fps").takeIf { it > 0 }?.let { "$it fps" },
+                if (hasVideo) f.text("vcodec") ?: "video" else null,
+                if (hasAudio) f.text("acodec") ?: "audio" else null,
+                bitrate?.let { "${it.toInt()} kb/s" }, f.text("language"), f.text("protocol"))
+                .joinToString(" · ").take(180)
+            val id = f.text("format_id")?.takeIf { STREAM_ID.matches(it) }
+            variants += SourceFormat(height, hasVideo, hasAudio, bytes, id, description)
         }
         val formats = item.optJSONArray("formats")
         if (formats == null) track(item)
@@ -261,7 +278,8 @@ class Backend(context: Context) {
         }
     }
 
-    fun run(job: JobSpec, progress: (String, Int?) -> Unit): Uri = work { task, dir ->
+    internal fun run(job: JobSpec, progress: (String, Int?) -> Unit,
+                     transfer: (String, Transfer) -> Unit): Uri = work { task, dir ->
         val end = job.end
         val duration = job.info.duration
         require(job.start >= 0 && (end == null || end > job.start) &&
@@ -271,45 +289,31 @@ class Backend(context: Context) {
             Mode.VIDEO -> "Downloading video"
             Mode.AUDIO -> "Downloading audio"
         }
-        // A quality cap falls back to the unrestricted choice when no variant fits it.
-        val cap = job.height?.let { "[height<=$it]" }
-        val selector = when (job.mode) {
-            Mode.BOTH -> if (cap == null) "bv+ba/b" else "bv$cap+ba/b$cap/bv+ba/b"
-            Mode.VIDEO -> if (cap == null) "bv/b" else "bv$cap/b$cap/bv/b"
-            Mode.AUDIO -> "ba/b"
-        }
         val bounded = job.start != 0 || end != null && end != duration
         val host = Uri.parse(job.url).host.orEmpty().lowercase()
         val xSection = bounded && !job.localTrim &&
             listOf("x.com", "twitter.com").any { host == it || host.endsWith(".$it") }
-        // The input for an audio clip may contain video. Prefer the same working
-        // X section source as BOTH; process() maps only the requested output track.
-        val formats = when {
-            !xSection -> selector
-            job.mode == Mode.AUDIO -> "b[protocol=https][ext=mp4]/bv+ba/b/ba"
-            else -> "b[protocol=https][ext=mp4]/$selector"
-        }
+        val formats = job.stream ?: MediaMeta.selector(job.mode, job.height, xSection)
         val opts = mutableListOf(
             "-f", formats, "--newline", "--progress", "--no-simulate",
             "--playlist-end", "1", "--match-filter", "!is_live & !is_upcoming",
-            "--progress-template", "download:PERCENT:%(progress._percent_str)s",
+            "--progress-template", Transfer.TEMPLATE,
             "-o", File(dir, "source.%(ext)s").path
         )
         if (bounded && !job.localTrim) {
             opts += listOf("--download-sections", "*${job.start}-${end ?: "inf"}")
         }
-        progress(stage, null)
+        progress("Resolving streams", null)
         command(task, dir, ytArgs(job.url, opts)) {
             when {
-                it.startsWith("PERCENT:") -> {
-                    val percent = it.substringAfter(':').trim().removeSuffix("%").toDoubleOrNull()
-                    progress(stage, percent?.toInt()?.coerceIn(0, 100))
-                }
+                it.startsWith("TRANSFER:") -> transfer(stage, Transfer.parse(it))
+                it.startsWith("[download] Destination:") -> progress(stage, null)
                 it.startsWith("[Merger]") -> progress("Merging tracks", null)
             }
         }
         val input = dir.listFiles()?.singleOrNull { it.isFile && it.name.startsWith("source.") }
             ?: throw IOException("No single downloadable media file was produced.")
+        progress("Checking downloaded tracks", null)
         val output = process(task, dir, input, job, progress)
         publish(task, output, ExportName.base(job.info.title, job.name,
             if (bounded) clipLabel(job.start * 1000L, (end ?: duration)?.times(1000L)) else ""), job.mode == Mode.AUDIO, progress)
@@ -317,7 +321,7 @@ class Backend(context: Context) {
 
     // SAF providers can expose slices or non-seekable pipes. Stage once per operation
     // so probing, accurate input seeking and container index reads all see the same bytes.
-    private fun localSource(task: Task, dir: File, uri: Uri): File {
+    private fun localSource(task: Task, dir: File, uri: Uri, progress: ((String, Int?) -> Unit)? = null): File {
         require(uri.scheme in setOf("content", "file")) { "Select a local media file." }
         val source = File(dir, "input")
         val asset = app.contentResolver.openAssetFileDescriptor(uri, "r", task.signal)
@@ -330,6 +334,9 @@ class Backend(context: Context) {
                         fd = asset.fileDescriptor
                         events = OsConstants.POLLIN.toShort()
                     })
+                    val total = asset.length
+                    var copied = 0L
+                    var last = 0L
                     val pipe = OsConstants.S_ISFIFO(Os.fstat(asset.fileDescriptor).st_mode)
                     while (true) {
                         task.check()
@@ -337,6 +344,12 @@ class Backend(context: Context) {
                         val n = input.read(buf)
                         if (n < 0) break
                         output.write(buf, 0, n)
+                        copied += n
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (progress != null && now - last >= 250) {
+                            progress("Reading source", if (total > 0) (copied * 100 / total).toInt().coerceIn(0, 100) else null)
+                            last = now
+                        }
                     }
                 }
             }
@@ -351,7 +364,7 @@ class Backend(context: Context) {
     private fun localTracks(task: Task, dir: File, input: File): Tracks {
         val json = StringBuilder()
         command(task, dir, listOf(File(bin, "libffprobe.so").path, "-v", "error") + LOCAL_INPUT +
-            listOf("-show_entries", "format=format_name,duration:format_tags=title,major_brand:stream=index,codec_type,codec_name,duration,sample_rate:stream_disposition=attached_pic",
+            listOf("-show_entries", "format=format_name,duration,bit_rate:format_tags=title,major_brand:stream=index,codec_type,codec_name,duration,sample_rate,width,height,avg_frame_rate,channels:stream_disposition=attached_pic",
                 "-of", "json", input.path)) { json.appendLine(it) }
         val data = JSONObject(json.toString())
         val format = data.getJSONObject("format")
@@ -372,7 +385,8 @@ class Backend(context: Context) {
             null, null, null, task.signal)?.use { if (it.moveToFirst()) it.getString(0) else null }
         else uri.lastPathSegment
 
-    fun inspectLocal(uri: Uri, onInfo: (LocalInfo) -> Unit = {}, onWave: (List<Float>) -> Unit): LocalInfo {
+    fun inspectLocal(uri: Uri, onInfo: (LocalInfo) -> Unit = {}, onProgress: (String, Int?) -> Unit,
+                     onWave: (List<Float>) -> Unit): LocalInfo {
         val started = android.os.SystemClock.elapsedRealtime()
         val key = WaveCache.key(app, uri)
         if (key != null) WaveCache.get(app, key)?.let {
@@ -384,24 +398,39 @@ class Backend(context: Context) {
         return scanLocal(uri, key, {
             android.util.Log.d("StudioWave", "Editor ready in ${android.os.SystemClock.elapsedRealtime() - started} ms")
             onInfo(it)
-        }, onWave).also {
+        }, onProgress, onWave).also {
             android.util.Log.d("StudioWave", "Analysis finished in ${android.os.SystemClock.elapsedRealtime() - started} ms")
         }
     }
 
     private fun scanLocal(uri: Uri, key: String?, onInfo: (LocalInfo) -> Unit,
-                          onWave: (List<Float>) -> Unit): LocalInfo = work { task, dir ->
-        val input = localSource(task, dir, uri)
+                          onProgress: (String, Int?) -> Unit, onWave: (List<Float>) -> Unit): LocalInfo = work { task, dir ->
+        val input = localSource(task, dir, uri, onProgress)
+        onProgress("Checking media tracks", null)
         val tracks = localTracks(task, dir, input)
         val title = tracks.format.optJSONObject("tags")?.optString("title")?.takeIf { it.isNotBlank() }
             ?: localName(task, uri)?.substringBeforeLast('.')?.takeIf { it.isNotBlank() } ?: "Media"
         val audio = tracks.audio
-        val info = LocalInfo(title, tracks.duration, tracks.video != null, audio != null)
+        val details = buildList {
+            add(android.text.format.Formatter.formatFileSize(app, input.length()))
+            tracks.format.optLong("bit_rate").takeIf { it > 0 }?.let { add("${it / 1000} kb/s") }
+            tracks.video?.let {
+                add("${it.optString("codec_name")} · ${it.optInt("width")} × ${it.optInt("height")}")
+                val rate = it.optString("avg_frame_rate").split('/')
+                if (rate.size == 2) {
+                    val fps = (rate[0].toDoubleOrNull() ?: 0.0) / (rate[1].toDoubleOrNull() ?: 0.0)
+                    if (fps.isFinite() && fps > 0) add("%.2f fps".format(fps))
+                }
+            }
+            audio?.let { add("${it.optString("codec_name")} · ${it.optInt("sample_rate")} Hz · ${it.optInt("channels")} ch") }
+        }.joinToString("  •  ")
+        val info = LocalInfo(title, tracks.duration, tracks.video != null, audio != null, details)
         task.check()
         onInfo(info)
         if (audio == null) onWave(emptyList()) else try {
             // FFmpeg decodes one audio track; only a timestamp and channel-wide peak
             // leave the filter per block. Neither PCM nor a per-frame list is retained.
+            onProgress("Building waveform", 0)
             val peaks = FloatArray(WaveCache.BINS)
             val rate = audio.optInt("sample_rate", 48000).coerceAtLeast(1)
             val block = (tracks.duration.toDouble() * rate / (1000 * peaks.size)).toInt().coerceIn(1, 65536)
@@ -421,6 +450,7 @@ class Backend(context: Context) {
                     }
                     val now = android.os.SystemClock.elapsedRealtime()
                     if (now - lastUpdate >= 250) {
+                        onProgress("Building waveform", bucket * 100 / peaks.size)
                         onWave(peaks.toList())
                         lastUpdate = now
                     }
@@ -463,10 +493,48 @@ class Backend(context: Context) {
         return ext?.takeIf { it in family } ?: family.firstOrNull()
     }
 
+    // Images and text do not need Python, FFmpeg or the engine lock.
+    internal fun runAsset(spec: AssetSpec, uri: Uri?, progress: (String, Int?) -> Unit): Uri =
+        session(engine = false) { task, dir ->
+            val file = File(dir, "asset")
+            val ext = when {
+                spec.url != null -> {
+                    progress("Connecting to image host", null)
+                    var last = 0L
+                    file.outputStream().buffered().use { out ->
+                        WebReader.download(spec.url, out) { bytes, total ->
+                            task.check()
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            if (now - last >= 250 || bytes == total) {
+                                progress("Downloading image", if (total > 0) (bytes * 100 / total).toInt() else null)
+                                last = now
+                            }
+                        }
+                    }
+                    Assets.downloadedExtension(file)
+                }
+                spec.textFile != null -> {
+                    progress("Preparing text", null)
+                    val staged = File(app.cacheDir, spec.textFile)
+                    require(staged.parentFile == app.cacheDir && staged.name.startsWith("draft-"))
+                    check(staged.renameTo(file)) { "Text expired. Save it again." }
+                    "txt"
+                }
+                else -> {
+                    progress(if (spec.frameMs != null) "Extracting frame" else "Encoding image", null)
+                    Assets.encode(app, requireNotNull(uri), spec, file, task::check)
+                    spec.extension
+                }
+            }
+            publish(task, file, ExportName.base(spec.title, spec.title, ""), false, progress, ext)
+        }
+
     fun runLocal(job: LocalJob, progress: (String, Int?) -> Unit): Uri = work { task, dir ->
         require(job.startMs >= 0 && job.endMs > job.startMs && job.endMs <= job.info.durationMs) { "Invalid time range." }
         progress("Reading source", null)
-        val input = localSource(task, dir, job.uri)
+        val input = localSource(task, dir, job.uri, progress)
+        progress("Checking media tracks", null)
+        val edits = job.edits
         val tracks = localTracks(task, dir, input)
         require(job.endMs <= tracks.duration) { "The media duration changed. Select the file again." }
         val format = job.format
@@ -478,13 +546,13 @@ class Backend(context: Context) {
             else -> null
         }
         // Animated images have no sound.
-        val audio = tracks.audio?.takeUnless { format.animated }
+        val audio = tracks.audio?.takeUnless { format.animated || edits.mute }
         require(video != null || audio != null) { "No audio track was found." }
         val ac = audio?.optString("codec_name")
         val clipped = job.startMs != 0L || job.endMs != tracks.duration
         val sourceExt = if (format == LocalFormat.ORIGINAL) originalExtension(tracks, localName(task, job.uri)) else null
         val keepContainer = video != null || tracks.video == null
-        if (!clipped && keepContainer && sourceExt != null) {
+        if (!clipped && !edits.mute && keepContainer && sourceExt != null) {
             return@work publish(task, input, ExportName.base(job.info.title, job.name, ""), video == null, progress, sourceExt)
         }
         val ext = when (format) {
@@ -514,25 +582,30 @@ class Backend(context: Context) {
         if (job.startMs > 0) args += listOf("-ss", "${job.startMs}ms")
         args += LOCAL_INPUT + listOf("-i", input.path)
         val length = job.endMs - job.startMs
-        if (clipped) args += listOf("-t", "${length}ms")
+        val outputLength = edits.outputMs(length)
+        if (clipped || edits.speed != 1.0) args += listOf("-t", "${outputLength}ms")
         if (video != null) {
             args += listOf("-map", "0:${video.getInt("index")}")
             args += when (format) {
-                LocalFormat.H264 -> listOf("-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
-                    "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p")
+                LocalFormat.H264 -> listOf("-c:v", "libx264", "-preset", "veryfast", "-crf", edits.crf.toString(),
+                    "-vf", edits.videoFilter(length), "-pix_fmt", "yuv420p")
                 LocalFormat.VP9 -> listOf("-c:v", "libvpx-vp9", "-row-mt", "1", "-cpu-used", "5",
-                    "-crf", "33", "-b:v", "0", "-pix_fmt", "yuv420p")
-                LocalFormat.GIF, LocalFormat.WEBP -> AnimatedImage.outputArgs(format, job.motion)
+                    "-crf", edits.crf.toString(), "-b:v", "0", "-vf", edits.videoFilter(length), "-pix_fmt", "yuv420p")
+                LocalFormat.GIF, LocalFormat.WEBP -> AnimatedImage.outputArgs(format, job.motion,
+                    length.takeIf { job.endMs < tracks.duration })
                 else -> listOf("-c:v", "copy")
             }
         }
         if (audio != null) {
             args += listOf("-map", "0:${audio.getInt("index")}")
+            if (edits.speed != 1.0 || edits.filtersAudio) args += listOf("-af", edits.audioFilter(length))
+            val rate = edits.bitrate.takeIf { it > 0 }?.let { "${it}k" }
             args += when (format) {
                 LocalFormat.ORIGINAL -> listOf("-c:a", "copy")
-                LocalFormat.MP3 -> listOf("-c:a", "libmp3lame", "-ac", "2", "-q:a", "2")
-                LocalFormat.AAC, LocalFormat.H264 -> listOf("-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "192k")
-                LocalFormat.OPUS, LocalFormat.VP9 -> listOf("-c:a", "libopus", "-ac", "2", "-ar", "48000", "-b:a", "128k")
+                LocalFormat.MP3 -> listOf("-c:a", "libmp3lame", "-ac", "2") +
+                    (if (rate == null) listOf("-q:a", "2") else listOf("-b:a", rate))
+                LocalFormat.AAC, LocalFormat.H264 -> listOf("-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", rate ?: "192k")
+                LocalFormat.OPUS, LocalFormat.VP9 -> listOf("-c:a", "libopus", "-ac", "2", "-ar", "48000", "-b:a", rate ?: "128k")
                 LocalFormat.FLAC -> listOf("-c:a", "flac")
                 LocalFormat.GIF, LocalFormat.WEBP -> error("Animated images have no audio")
             }
@@ -547,7 +620,7 @@ class Backend(context: Context) {
         args += listOf("-progress", "pipe:1", "-nostats", out.path)
         command(task, dir, args) {
             if (it.startsWith("out_time_us=")) it.substringAfter('=').toLongOrNull()?.let { us ->
-                progress(stage, (us / 10.0 / length).toInt().coerceIn(0, 99))
+                progress(stage, (us / 10.0 / outputLength).toInt().coerceIn(0, 99))
             }
         }
         publish(task, out, ExportName.base(job.info.title, job.name,
@@ -630,6 +703,9 @@ class Backend(context: Context) {
         val ext = extension.lowercase()
         val type = if (audioOnly) "audio" else "video"
         val mime = when (ext) {
+            "txt" -> "text/plain"
+            "jpg" -> "image/jpeg"
+            "gif", "webp", "png", "bmp", "avif", "heic" -> "image/$ext"
             "mp4", "m4a" -> "$type/mp4"
             "webm" -> "$type/webm"
             "mkv", "mka" -> "$type/x-matroska"
@@ -685,6 +761,7 @@ class Backend(context: Context) {
         // Only self-contained media: a picked playlist must not fetch other files or URLs.
         val LOCAL_INPUT = listOf("-protocol_whitelist", "file", "-format_whitelist",
             "mov,matroska,webm,mp3,aac,ogg,flac,wav,aiff,avi,asf,mpeg,mpegts,flv,amr,ac3,eac3,ape,wv,caf,3g2,3gp,m4a,mj2,mp4")
+        val STREAM_ID = Regex("[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99}")
         val storageLock = Any()
         /** Readers run yt-dlp or FFmpeg; the writer replaces yt-dlp. */
         val engineLock = ReentrantReadWriteLock()

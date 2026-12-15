@@ -32,6 +32,16 @@ class DownloadService : Service() {
         /** Set on activity intents from the result notification so the activity can dismiss it. */
         internal const val FROM_RESULT = "dev.bit.media.FROM_RESULT"
         private const val CANCEL = "dev.bit.media.CANCEL"
+        internal fun startAsset(context: Context, spec: AssetSpec, source: Uri? = null) {
+            context.startForegroundService(Intent(context, DownloadService::class.java).apply {
+                putExtra("asset", spec)
+                putExtra("title", spec.title)
+                if (source != null) {
+                    data = source
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            })
+        }
         fun startLocal(context: Context, job: LocalJob) {
             context.startForegroundService(Intent(context, DownloadService::class.java).apply {
                 data = job.uri
@@ -45,6 +55,7 @@ class DownloadService : Service() {
                 putExtra("startMs", job.startMs)
                 putExtra("endMs", job.endMs)
                 putExtra("name", job.name)
+                putExtra("edits", job.edits)
                 putExtra("motionSize", job.motion.size)
                 putExtra("motionFps", job.motion.fps)
             })
@@ -57,6 +68,7 @@ class DownloadService : Service() {
                 putExtra("video", job.info.video)
                 putExtra("audio", job.info.audio)
                 putExtra("mode", job.mode.name)
+                putExtra("stream", job.stream)
                 putExtra("convert", job.convert)
                 putExtra("localTrim", job.localTrim)
                 putExtra("start", job.start)
@@ -76,6 +88,7 @@ class DownloadService : Service() {
     private val cancellation = Executors.newSingleThreadExecutor()
     private var backend: Backend? = null
     private var stopping = false
+    private var startedAt = 0L
     private var lastTick = 0L
     private var lastStage = ""
     private var lastPercent: Int? = null
@@ -110,6 +123,8 @@ class DownloadService : Service() {
             return START_NOT_STICKY
         }
         if (backend != null) {
+            @Suppress("DEPRECATION")
+            (intent?.getSerializableExtra("asset") as? AssetSpec)?.textFile?.let { java.io.File(cacheDir, it).delete() }
             // A second start request (e.g. Retry) must still satisfy the foreground contract.
             startForeground(ID, notification(lastStage.ifBlank { "Starting" }, lastPercent), foregroundType)
             // Only one export runs at a time; say so instead of dropping the request silently.
@@ -119,24 +134,27 @@ class DownloadService : Service() {
         }
         if (intent == null) { stopSelf(); return START_NOT_STICKY }
         title = intent.getStringExtra("title").orEmpty()
-        val local = intent.data?.let { uri ->
+        @Suppress("DEPRECATION")
+        val asset = intent.getSerializableExtra("asset") as? AssetSpec
+        @Suppress("DEPRECATION")
+        val local = intent.data?.takeIf { asset == null }?.let { uri ->
             LocalJob(uri, LocalInfo(title, intent.getLongExtra("durationMs", 0),
                 intent.getBooleanExtra("video", false), intent.getBooleanExtra("audio", false)),
                 intent.getLongExtra("startMs", 0), intent.getLongExtra("endMs", 0),
                 LocalFormat.valueOf(requireNotNull(intent.getStringExtra("format"))), intent.getBooleanExtra("audioOnly", false),
                 intent.getStringExtra("name"), Motion(intent.getIntExtra("motionSize", Motion().size),
-                    intent.getIntExtra("motionFps", Motion().fps)))
+                    intent.getIntExtra("motionFps", Motion().fps)), intent.getSerializableExtra("edits") as? Edits ?: Edits())
         }
         val job = intent.getStringExtra("url")?.let { url -> JobSpec(url, Info(title, intent.getIntExtra("duration", -1).takeIf { it >= 0 },
             intent.getBooleanExtra("video", false), intent.getBooleanExtra("audio", false)),
             Mode.valueOf(requireNotNull(intent.getStringExtra("mode"))), intent.getBooleanExtra("convert", false),
             intent.getIntExtra("start", 0), intent.getIntExtra("end", -1).takeIf { it >= 0 },
             intent.getBooleanExtra("localTrim", false), intent.getIntExtra("height", -1).takeIf { it > 0 },
-            intent.getStringExtra("name")) }
-        if (job == null && local == null) { stopSelf(); return START_NOT_STICKY }
-        localExport = local != null
+            intent.getStringExtra("name"), intent.getStringExtra("stream")) }
+        if (job == null && local == null && asset == null) { stopSelf(); return START_NOT_STICKY }
+        localExport = intent.data != null
         // Local sources hold a temporary read grant, so only link exports can be retried from a notification.
-        retry = if (job != null) Intent(intent) else null
+        retry = if (job != null || asset?.url != null) Intent(intent) else null
         artwork = null
         lastStage = ""
         lastPercent = null
@@ -144,7 +162,8 @@ class DownloadService : Service() {
         val runner = Backend(applicationContext)
         backend = runner
         stopping = false
-        foregroundType = if (local != null && Build.VERSION.SDK_INT >= 35)
+        startedAt = SystemClock.elapsedRealtime()
+        foregroundType = if (localExport && Build.VERSION.SDK_INT >= 35)
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         startForeground(ID, notification("Starting", null), foregroundType)
         intent.getStringExtra("thumbnail")?.let { link ->
@@ -161,14 +180,30 @@ class DownloadService : Service() {
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MediaExtractor:activeExport").apply {
                 acquire(6L * 60 * 60 * 1000)
             }
-        Jobs.report(JobStatus("Starting", running = true))
+        publish("Starting", null)
         executor.execute {
             val result = runCatching {
-                val update: (String, Int?) -> Unit = { stage, percent ->
-                    main.post { if (backend === runner && !stopping) publish(stage, percent) }
+                // Coalesce noisy downloader callbacks before posting to the UI thread.
+                var sentAt = 0L
+                var previous = ""
+                fun report(stage: String, percent: Int?, detail: String = "") {
+                    val now = SystemClock.elapsedRealtime()
+                    if (stage != previous || now - sentAt >= 250 || percent == 100) {
+                        previous = stage
+                        sentAt = now
+                        main.post { if (backend === runner && !stopping) publish(stage, percent, detail) }
+                    }
                 }
-                if (local != null) runner.runLocal(local, update) else runner.run(requireNotNull(job), update)
+                val update: (String, Int?) -> Unit = { stage, percent -> report(stage, percent) }
+                when {
+                    asset != null -> runner.runAsset(asset, intent.data, update)
+                    local != null -> runner.runLocal(local, update)
+                    else -> runner.run(requireNotNull(job), update) { stage, tick ->
+                        report(stage, tick.percent, tick.detail)
+                    }
+                }
             }
+            asset?.textFile?.let { java.io.File(cacheDir, it).delete() }
             val saved = result.getOrNull()?.let { uri -> runCatching { saved(uri) }.getOrNull() }
             main.post {
                 if (backend !== runner) return@post
@@ -192,14 +227,14 @@ class DownloadService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun publish(stage: String, pct: Int?) {
-        Jobs.report(JobStatus(stage, pct, true))
+    private fun publish(stage: String, pct: Int?, detail: String = "") {
         val now = SystemClock.elapsedRealtime()
+        Jobs.report(JobStatus(stage, pct, true, startedAt = startedAt, lastActivity = now, title = title, detail = detail))
         lastPercent = pct
         if (stage != lastStage || now - lastTick >= 750) {
             lastTick = now
             lastStage = stage
-            notifications.notify(ID, notification(stage, pct))
+            notifications.notify(ID, notification(stage, pct, detail))
         }
     }
 
@@ -210,11 +245,13 @@ class DownloadService : Service() {
         addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }, flags)
 
-    private fun notification(stage: String, percent: Int?): Notification {
+    private fun notification(stage: String, percent: Int?, detail: String = ""): Notification {
         val cancel = PendingIntent.getService(this, 1, Intent(this, DownloadService::class.java).setAction(CANCEL), flags)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_studio).setLargeIcon(artwork)
-            .setContentTitle(title.ifBlank { "Media Studio" }).setContentText(stage)
+            .setContentTitle(title.ifBlank { "Media Studio" }).setContentText(if (detail.isBlank()) stage else "$stage · $detail")
+            .setWhen(System.currentTimeMillis() - (SystemClock.elapsedRealtime() - startedAt))
+            .setUsesChronometer(true).setShowWhen(true)
             .setContentIntent(openApp()).setOnlyAlertOnce(true).setOngoing(true)
             .setProgress(100, percent ?: 0, percent == null)
             .addAction(Notification.Action.Builder(null, "Cancel", cancel).build()).build()
@@ -251,8 +288,7 @@ class DownloadService : Service() {
             .setContentIntent(openApp()).setAutoCancel(true)
             .addAction(Notification.Action.Builder(null, "Open", PendingIntent.getActivity(this, 10, view, flags)).build())
             .addAction(Notification.Action.Builder(null, "Share", PendingIntent.getActivity(this, 11, send, flags)).build())
-        // GIF and WebP exports are images; the converter edits audio and video only.
-        if (!mime.startsWith("image/"))
+        if (mime != "application/octet-stream")
             builder.addAction(Notification.Action.Builder(null, "Edit", PendingIntent.getActivity(this, 12, edit, flags)).build())
         return builder.build()
     }

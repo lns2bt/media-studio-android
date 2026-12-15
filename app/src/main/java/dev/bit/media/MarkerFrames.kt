@@ -54,9 +54,9 @@ private class FrameSource(private val context: Context, private val uri: Uri) {
         val file = requireNotNull(context.contentResolver.openAssetFileDescriptor(uri, "r")) { "No descriptor" }
         asset = file
         return MediaMetadataRetriever().also {
+            retriever = it
             if (file.declaredLength < 0) it.setDataSource(file.fileDescriptor)
             else it.setDataSource(file.fileDescriptor, file.startOffset, file.declaredLength)
-            retriever = it
         }
     }
 
@@ -75,6 +75,9 @@ private class FrameSource(private val context: Context, private val uri: Uri) {
         fun attempt(option: Int): Bitmap? = try {
             open().getScaledFrameAtTime(us, option, maxSide, maxSide)
         } catch (e: Exception) {
+            // setDataSource can fail after opening the descriptor. A fallback
+            // attempt must not overwrite those resources without closing them.
+            release()
             Log.w(TAG, "Frame decode failed (${e.javaClass.simpleName})")
             null
         }

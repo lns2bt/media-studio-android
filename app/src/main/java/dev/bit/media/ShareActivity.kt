@@ -11,6 +11,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -44,7 +46,8 @@ class ShareActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (savedInstanceState == null) {
+        // A restored activity may have a fresh ViewModel after process death.
+        if (form.url.isEmpty()) {
             val link = firstLink(intent.sharedText())
             if (link == null) {
                 Toast.makeText(this, "No web link found in the shared text.", Toast.LENGTH_SHORT).show()
@@ -58,9 +61,9 @@ class ShareActivity : ComponentActivity() {
         }
     }
 
-    private fun openEditor() {
+    private fun openEditor(web: Boolean) {
         startActivity(Intent(this, MainActivity::class.java).setAction(Intent.ACTION_SEND).setType("text/plain")
-            .putExtra(Intent.EXTRA_TEXT, form.url)
+            .putExtra(Intent.EXTRA_TEXT, form.url).putExtra("showWeb", web)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
         finish()
     }
@@ -68,7 +71,7 @@ class ShareActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ShareSheet(form: MediaForm, onMore: () -> Unit, onClose: () -> Unit) {
+private fun ShareSheet(form: MediaForm, onMore: (Boolean) -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val prefs = remember { context.getSharedPreferences("share_sheet", Context.MODE_PRIVATE) }
@@ -105,7 +108,7 @@ private fun ShareSheet(form: MediaForm, onMore: () -> Unit, onClose: () -> Unit)
         ?.let { Formatter.formatShortFileSize(context, it) }
 
     ModalBottomSheet(onDismissRequest = onClose, sheetState = sheet) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 16.dp),
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             StudioLabel()
             SourceHeader(form)
@@ -130,7 +133,8 @@ private fun ShareSheet(form: MediaForm, onMore: () -> Unit, onClose: () -> Unit)
             }
             if (status.running) Hint("Another export is running (${status.stage.lowercase()}). Start this one when it has finished.")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = { close(onMore) }) { Text("More options…") }
+                TextButton(onClick = { close { onMore(true) } }) { Text("Images & text") }
+                TextButton(onClick = { close { onMore(false) } }) { Text("More options…") }
             }
         }
     }
@@ -176,7 +180,7 @@ private fun SourceHeader(form: MediaForm) {
                     }
                 }
                 else -> {
-                    Text("Reading link…", style = MaterialTheme.typography.titleMedium)
+                    ReadingTime("Reading link")
                     StudioProgress(null)
                 }
             }

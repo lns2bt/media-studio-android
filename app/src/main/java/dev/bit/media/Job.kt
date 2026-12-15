@@ -21,6 +21,7 @@ data class JobSpec(
     val height: Int? = null,
     /** File name chosen by the user, without extension; null derives it from the title. */
     val name: String? = null,
+    val stream: String? = null,
 )
 
 data class JobStatus(
@@ -28,11 +29,17 @@ data class JobStatus(
     val running: Boolean = false, val uri: Uri? = null,
     /** The engine's error text when the export failed. */
     val error: String? = null,
+    val startedAt: Long = 0,
+    val lastActivity: Long = 0,
+    val title: String = "",
+    val detail: String = "",
 )
 
 object Jobs {
     /** True while the app is on screen, so finished exports need no audible alert. */
     @Volatile var visible = false
+    private val active = MutableStateFlow(false)
+    val running = active.asStateFlow()
     private val current = MutableStateFlow(JobStatus())
     val state = current.asStateFlow()
     private lateinit var history: SharedPreferences
@@ -59,12 +66,13 @@ object Jobs {
     }
 
     internal fun restoreResult(status: JobStatus) {
-        if (!current.value.running) report(status)
+        if (current.value == JobStatus()) report(status)
     }
 
     internal fun report(status: JobStatus) {
         val previous = current.value
         current.value = status
+        active.value = status.running
         if (!status.running || !previous.running) {
             history.edit().putBoolean("active", status.running)
                 .putString("stage", if (status.running) null else status.stage)

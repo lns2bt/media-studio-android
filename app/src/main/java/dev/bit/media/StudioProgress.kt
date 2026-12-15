@@ -5,9 +5,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.progressSemantics
+import android.os.SystemClock
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.drawWithCache
@@ -57,4 +60,33 @@ internal fun StudioProgress(percent: Int?) {
             }
         }
     })
+}
+
+/** The clock is independent of callbacks. Never invent progress while an engine is silent. */
+@Composable
+internal fun JobTiming(job: JobStatus) {
+    var now by remember(job.startedAt) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(job.startedAt) {
+        while (true) {
+            delay(1000)
+            now = SystemClock.elapsedRealtime()
+        }
+    }
+    val elapsed = FormTime.format(((now - job.startedAt) / 1000).toInt().coerceAtLeast(0))
+    val quiet = (now - job.lastActivity) / 1000
+    Text("$elapsed elapsed · " + if (quiet >= 10) "No progress report for ${quiet}s" else job.detail.ifBlank { job.title },
+        style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+@Composable
+internal fun ReadingTime(label: String, percent: Int? = null) {
+    val start = remember(label) { SystemClock.elapsedRealtime() }
+    var seconds by remember(label) { mutableIntStateOf(0) }
+    LaunchedEffect(label) {
+        while (true) {
+            delay(1000)
+            seconds = ((SystemClock.elapsedRealtime() - start) / 1000).toInt()
+        }
+    }
+    Hint("$label · ${FormTime.format(seconds)}" + (percent?.let { " · $it%" } ?: ""))
 }

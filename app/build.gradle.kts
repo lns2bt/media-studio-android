@@ -14,8 +14,8 @@ android {
         applicationId = "dev.bit.media"
         minSdk = 29
         targetSdk = 36
-        versionCode = 10
-        versionName = "0.5"
+        versionCode = 11
+        versionName = "0.6"
         ndk { abiFilters += providers.gradleProperty("mediaAbi").getOrElse("arm64-v8a") }
     }
 
@@ -36,6 +36,7 @@ android {
 kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
 
 dependencies {
+    implementation("org.jsoup:jsoup:1.21.2")
     implementation(platform("androidx.compose:compose-bom:2025.11.01"))
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.foundation:foundation")

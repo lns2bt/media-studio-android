@@ -22,4 +22,11 @@ class AnimatedImageTest {
             args[args.indexOf("-vf") + 1])
         assertEquals("webp", AnimatedImage.extension(LocalFormat.WEBP))
     }
+
+    @Test fun limitsFramesBeforePaletteGeneration() {
+        val args = AnimatedImage.outputArgs(LocalFormat.GIF, Motion(), 2150)
+        val filter = args[args.indexOf("-vf") + 1]
+        assertTrue(filter.startsWith("trim=duration=2150ms,fps="))
+        assertTrue(filter.contains("palettegen"))
+    }
 }
