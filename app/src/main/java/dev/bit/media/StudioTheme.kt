@@ -37,9 +37,37 @@ internal fun StudioTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = scheme, content = content)
 }
 
+// A neutral surround keeps source colours and the IN/OUT accents independent of wallpaper.
+private val EditorColors = darkColorScheme(
+    primary = Mint, onPrimary = Color(0xff092c26), primaryContainer = Color(0xff204b45),
+    onPrimaryContainer = Color(0xffbbffed), secondary = Mint, secondaryContainer = Color(0xff25473f),
+    onSecondaryContainer = Mint, tertiary = Amber, background = Stage, surface = Stage,
+    surfaceContainerLow = Color(0xff191f27), surfaceContainer = Color(0xff232b36),
+    surfaceContainerHigh = Color(0xff28313b), surfaceContainerHighest = Color(0xff303b47),
+    onSurface = Color(0xfff0f3f8), onSurfaceVariant = Color(0xffbec8d4),
+    outline = Color(0xff85909e), outlineVariant = Color(0xff3f4956),
+)
+
+@Composable
+internal fun EditorTheme(content: @Composable () -> Unit) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    val activity = androidx.activity.compose.LocalActivity.current
+    androidx.compose.runtime.DisposableEffect(view, activity) {
+        val bars = activity?.let { androidx.core.view.WindowCompat.getInsetsController(it.window, view) }
+        val lightStatus = bars?.isAppearanceLightStatusBars == true
+        val lightNav = bars?.isAppearanceLightNavigationBars == true
+        bars?.isAppearanceLightStatusBars = false
+        bars?.isAppearanceLightNavigationBars = false
+        onDispose {
+            bars?.isAppearanceLightStatusBars = lightStatus
+            bars?.isAppearanceLightNavigationBars = lightNav
+        }
+    }
+    MaterialTheme(colorScheme = EditorColors) { Surface(content = content) }
+}
 internal enum class Destination { Extractor, Converter }
 
-private fun symbol(name: String, path: String) =
+internal fun symbol(name: String, path: String) =
     ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
         addPath(PathParser().parsePathString(path).toNodes(), fill = SolidColor(Color.Black))
     }.build()

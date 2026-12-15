@@ -5,13 +5,10 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -42,10 +39,19 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
         private set
     var end by mutableLongStateOf(0)
         private set
-    var from by mutableStateOf("")
+    internal var minimized by mutableStateOf(false)
+    internal var frameIndex by mutableStateOf<FrameIndex?>(null)
         private set
-    var until by mutableStateOf("")
-        private set
+    internal var snapKeys by mutableStateOf(false)
+    private var indexing: Job? = null
+
+    private fun indexVideo(uri: Uri, media: LocalInfo) {
+        if (!media.video) return
+        frameIndex = FrameIndex(media.durationMs, media.fps)
+        indexing = viewModelScope.launch {
+            frameIndex = videoSamples(getApplication(), uri, media)
+        }
+    }
     var audioOnly by mutableStateOf(false)
         private set
     var format by mutableStateOf(LocalFormat.ORIGINAL)
@@ -71,9 +77,54 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
     private var request: Job? = null
     private var generation = 0L
 
+    // History is per document. A gesture token coalesces all moves during one drag.
+    internal data class Settings(val start: Long, val end: Long, val audioOnly: Boolean, val format: LocalFormat,
+                                 val edits: Edits, val name: String?, val motion: Motion)
+    private fun settings() = Settings(start, end, audioOnly, format, edits, name, motion)
+    private val past = mutableStateListOf<Settings>()
+    private val future = mutableStateListOf<Settings>()
+    private var lastGesture: Any? = null
+    val canUndo get() = past.isNotEmpty()
+    val canRedo get() = future.isNotEmpty()
+
+    private fun change(gesture: Any? = null, block: () -> Unit) {
+        val before = settings()
+        block()
+        if (settings() == before) return
+        if (gesture == null || gesture !== lastGesture) {
+            if (past.size == 64) past.removeAt(0)
+            past.add(before)
+        }
+        lastGesture = gesture
+        future.clear()
+    }
+
+    fun undo() = restoreStep(past, future)
+    fun redo() = restoreStep(future, past)
+    private fun restoreStep(source: MutableList<Settings>, destination: MutableList<Settings>) {
+        if (source.isEmpty()) return
+        lastGesture = null
+        destination.add(settings())
+        restoreEdits(source.removeAt(source.lastIndex))
+    }
+
+    private fun clearHistory() {
+        indexing?.cancel()
+        frameIndex = null
+        snapKeys = false
+        past.clear()
+        future.clear()
+        lastGesture = null
+        minimized = false
+    }
+
+    fun rename(value: String?) = change { name = value }
+    fun animate(value: Motion) = change { motion = value }
+
     fun open(source: Uri) = scan(source, null)
 
     private fun scan(source: Uri, resume: Snapshot?) {
+        clearHistory()
         val id = ++generation
         request?.cancel()
         backend?.cancel()
@@ -101,10 +152,12 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
                         viewModelScope.launch {
                             if (generation == id) {
                                 info = result
-                                if (resume != null && resume.info == result) restoreEdits(resume)
+                                indexVideo(source, result)
+                                if (resume != null && resume.info == result) restoreEdits(resume.settings)
                                 else {
-                                    bounds(0, result.durationMs)
-                                    setTrack(!result.video)
+                                    start = 0
+                                    end = result.durationMs
+                                    loadTrack(!result.video)
                                 }
                             }
                         }
@@ -138,14 +191,16 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
         else -> "video"
     }
 
-    fun setTrack(onlyAudio: Boolean) {
+    fun setTrack(onlyAudio: Boolean) = change { loadTrack(onlyAudio) }
+    private fun loadTrack(onlyAudio: Boolean) {
         audioOnly = onlyAudio
         val output = ConverterOutput(info?.video == true, onlyAudio)
         format = output.formats.firstOrNull { it.name == prefs.getString(preferenceKey, null) } ?: output.default
         edits = Edits(crf = defaultCrf)
     }
 
-    fun choose(value: LocalFormat) {
+    fun choose(value: LocalFormat) = change {
+        if (value == format) return@change
         format = value
         edits = when {
             value.animated -> Edits()
@@ -154,7 +209,7 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun applyEdits(value: Edits) {
+    fun applyEdits(value: Edits) = change {
         if (format == LocalFormat.ORIGINAL && value.needsEncoder)
             format = if (audioOnly) LocalFormat.MP3 else LocalFormat.H264
         edits = value
@@ -163,48 +218,28 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
     fun fullRange() { info?.let { bounds(0, it.durationMs) } }
     fun duration(seconds: Int) { info?.let { bounds(start, selectionEnd(start, seconds, it.durationMs)) } }
 
-    private fun bounds(a: Long, b: Long) {
-        start = a
-        end = b
-        from = LocalTime.format(a)
-        until = LocalTime.format(b)
+    internal fun bounds(a: Long, b: Long, gesture: Any? = null) {
+        if (a >= 0 && a < b && b <= (info?.durationMs ?: 0L)) change(gesture) {
+            start = a
+            end = b
+        }
     }
 
-    fun move(isStart: Boolean, ms: Long) {
+    fun move(isStart: Boolean, ms: Long, gesture: Any? = null) {
         val duration = info?.durationMs ?: return
-        if (isStart) bounds(ms.coerceIn(0, end - 1), end)
-        else bounds(start, ms.coerceIn(start + 1, duration))
-    }
-
-    val rangeError: String?
-        get() {
-            val a = LocalTime.parse(from)
-            val b = LocalTime.parse(until)
-            return when {
-                a == null || b == null -> "Use seconds or m:ss, with up to three decimal places."
-                a >= b -> "End must be later than start."
-                b > (info?.durationMs ?: 0) -> "End exceeds the file duration."
-                else -> null
-            }
-        }
-
-    fun edit(isStart: Boolean, text: String) {
-        if (isStart) from = text else until = text
-        if (rangeError == null) {
-            start = LocalTime.parse(from)!!
-            end = LocalTime.parse(until)!!
-        }
+        if (isStart) bounds(ms.coerceIn(0, end - 1), end, gesture)
+        else bounds(start, ms.coerceIn(start + 1, duration), gesture)
     }
 
     internal class Snapshot(
         val uri: Uri?, val info: LocalInfo?, val wave: List<Float>, val loading: Boolean, val error: String?,
-        val start: Long, val end: Long, val from: String, val until: String, val audioOnly: Boolean,
-        val format: LocalFormat, val name: String?, val edits: Edits, val asset: AssetPreview?,
+        val settings: Settings, val asset: AssetPreview?,
     )
 
     /** Closes the file and clears the editor. A running export is not affected. */
     internal fun reset(): Snapshot {
-        val saved = Snapshot(uri, info, wave, loading, error, start, end, from, until, audioOnly, format, name, edits, asset)
+        val saved = Snapshot(uri, info, wave, loading, error, settings(), asset)
+        clearHistory()
         ++generation
         request?.cancel()
         backend?.cancel()
@@ -217,8 +252,6 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
         error = null
         start = 0
         end = 0
-        from = ""
-        until = ""
         audioOnly = false
         format = LocalFormat.ORIGINAL
         name = null
@@ -243,14 +276,15 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
         wave = saved.wave
         loading = false
         error = saved.error
-        restoreEdits(saved)
+        clearHistory()
+        restoreEdits(saved.settings)
+        saved.info?.let { indexVideo(source, it) }
     }
 
-    private fun restoreEdits(saved: Snapshot) {
+    private fun restoreEdits(saved: Settings) {
         start = saved.start
         end = saved.end
-        from = saved.from
-        until = saved.until
+        motion = saved.motion
         audioOnly = saved.audioOnly
         edits = saved.edits
         format = saved.format
@@ -260,7 +294,7 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
     /** The file name the next export receives; the extension is known unless the original is kept. */
     fun preview(): String? {
         val media = info ?: return null
-        val clipped = rangeError == null && (start != 0L || end != media.durationMs)
+        val clipped = start != 0L || end != media.durationMs
         val ext = when (format) {
             LocalFormat.ORIGINAL -> ""
             LocalFormat.MP3 -> ".mp3"
@@ -278,7 +312,7 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
     fun job(): LocalJob? {
         val source = uri ?: return null
         val media = info ?: return null
-        if (rangeError != null) return null
+        if (start < 0 || start >= end || end > media.durationMs) return null
         prefs.edit().putString(preferenceKey, format.name).putInt("size", motion.size)
             .putInt("fps", motion.fps).apply()
         return LocalJob(source, media, start, end, format, audioOnly, name, motion, edits)
@@ -291,16 +325,16 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
     }
 }
 
+internal const val CONVERTER_CLEARED = "Converter cleared"
+
 @Composable
 fun LocalConverter() {
     val model: LocalConverterModel = viewModel()
-    val context = LocalContext.current
     val running by Jobs.running.collectAsStateWithLifecycle()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         // The editor is session-scoped. The export service receives its own read grant.
         if (uri != null) model.open(uri)
     }
-    val notificationPrompt = rememberNotificationPrompt()
     val undo = LocalSnackbars.current
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         val info = model.info
@@ -316,19 +350,20 @@ fun LocalConverter() {
                     Text("${if (info.video) "Video" else "Audio"}  •  ${LocalTime.format(info.durationMs)}",
                         style = MaterialTheme.typography.bodyMedium)
                     if (info.details.isNotEmpty()) Hint(info.details)
-                    EditableTitle(info.title, model.name, model.preview().orEmpty(),
-                        MaterialTheme.typography.titleMedium) { model.name = it }
+                    Text(model.name ?: info.title, style = MaterialTheme.typography.titleMedium)
+                    Button({ model.minimized = false }, Modifier.fillMaxWidth()) { Text("Resume editing") }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(onClick = { picker.launch(sourceTypes) }) {
-                        Text(if (model.uri == null) "Choose file" else "Change file")
-                    }
+                    if (model.uri == null) Button({ picker.launch(sourceTypes) }) { Text("Choose file") }
+                    else OutlinedButton({ picker.launch(sourceTypes) }) { Text("Change file") }
                     if (model.uri != null) TextButton(onClick = {
                         val saved = model.reset()
                         val result = Jobs.dismissResult()
-                        undo.offer("Converter cleared") {
-                            model.restore(saved)
-                            result?.let(Jobs::restoreResult)
+                        undo.offer(CONVERTER_CLEARED) {
+                            if (model.uri == null) {
+                                model.restore(saved)
+                                result?.let(Jobs::restoreResult)
+                            }
                         }
                     }) {
                         Icon(CloseSymbol, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -348,78 +383,31 @@ fun LocalConverter() {
             }
         }
         model.asset?.let { asset -> key(model.uri) { AssetEditor(model, asset, running) } }
-        if (info != null) {
-            OutlinedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Trim selection", style = MaterialTheme.typography.titleMedium)
-                    Text("Drag the start and end markers, or enter exact times below.",
-                        style = MaterialTheme.typography.bodyMedium)
-                    LocalPreview(model, info)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(true, false).forEach { isStart ->
-                            OutlinedTextField(if (isStart) model.from else model.until,
-                                { model.edit(isStart, it) }, Modifier.weight(1f), singleLine = true,
-                                isError = model.rangeError != null,
-                                label = { Text(if (isStart) "Start" else "End") })
-                        }
-                    }
-                    model.rangeError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                        ?: Text("Selected: ${LocalTime.format(model.end - model.start)}",
-                            style = MaterialTheme.typography.labelLarge)
-                    TimingControls(model, info, running)
-                }
-            }
-            OutlinedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Output", style = MaterialTheme.typography.titleMedium)
-                    if (info.video && info.audio) {
-                        Row(Modifier.fillMaxWidth().toggleable(model.audioOnly, role = Role.Checkbox,
-                            onValueChange = model::setTrack).heightIn(min = 48.dp),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Checkbox(model.audioOnly, onCheckedChange = null)
-                            Text("Audio only")
-                        }
-                    }
-                    LocalFormatMenu(model)
-                    if (model.format.animated) AnimatedOptions(model) else EditControls(model, info)
-                    if (info.video && !model.audioOnly && model.format == LocalFormat.ORIGINAL &&
-                        (model.start > 0 || model.end < info.durationMs))
-                        Text("Original video cuts can begin at a nearby keyframe. Choose a video codec for a precise cut.",
-                            style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            Button(modifier = Modifier.fillMaxWidth(), enabled = model.rangeError == null && !running,
-                onClick = {
-                    model.job()?.let { job ->
-                        DownloadService.startLocal(context, job)
-                        notificationPrompt {}
-                    }
-                }) { Text("Export selection") }
-        }
     }
 }
 
+internal fun LocalFormat.label() = when (this) {
+    LocalFormat.ORIGINAL -> "Keep original codec"
+    LocalFormat.H264 -> "H.264 · MP4"
+    LocalFormat.VP9 -> "VP9 · WebM"
+    LocalFormat.GIF -> "GIF · animated image"
+    LocalFormat.WEBP -> "WebP · animated image"
+    LocalFormat.AAC -> "AAC · M4A"
+    LocalFormat.OPUS -> "Opus · Ogg"
+    else -> name
+}
+
 @Composable
-private fun LocalFormatMenu(model: LocalConverterModel) {
+internal fun LocalFormatMenu(model: LocalConverterModel) {
     var expanded by remember { mutableStateOf(false) }
     val choices = remember(model.audioOnly, model.info?.video) {
         ConverterOutput(model.info?.video == true, model.audioOnly).formats
     }
-    fun label(value: LocalFormat) = when (value) {
-        LocalFormat.ORIGINAL -> "Keep original codec"
-        LocalFormat.H264 -> "H.264 · MP4"
-        LocalFormat.VP9 -> "VP9 · WebM"
-        LocalFormat.GIF -> "GIF · animated image"
-        LocalFormat.WEBP -> "WebP · animated image"
-        LocalFormat.AAC -> "AAC · M4A"
-        LocalFormat.OPUS -> "Opus · Ogg"
-        else -> value.name
-    }
     Box {
-        OutlinedButton(onClick = { expanded = true }) { Text("Format: ${label(model.format)}  ▾") }
+        OutlinedButton(onClick = { expanded = true }) { Text("Format: ${model.format.label()}  ▾") }
         DropdownMenu(expanded, { expanded = false }) {
             choices.forEach { format ->
-                DropdownMenuItem(text = { Text(label(format)) }, onClick = {
+                DropdownMenuItem(text = { Text(format.label()) }, onClick = {
                     model.choose(format)
                     expanded = false
                 })
@@ -431,21 +419,21 @@ private fun LocalFormatMenu(model: LocalConverterModel) {
 /** Size and frame rate for GIF and WebP, with a hint about how quickly animated images grow. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AnimatedOptions(model: LocalConverterModel) {
+internal fun AnimatedOptions(model: LocalConverterModel) {
     val motion = model.motion
     Text("Longest side", style = MaterialTheme.typography.labelLarge)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Motion.SIZES.forEach { size ->
-            FilterChip(motion.size == size, { model.motion = motion.copy(size = size) }, label = { Text("$size px") })
+            FilterChip(motion.size == size, { model.animate(motion.copy(size = size)) }, label = { Text("$size px") })
         }
     }
     Text("Frame rate", style = MaterialTheme.typography.labelLarge)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Motion.RATES.forEach { fps ->
-            FilterChip(motion.fps == fps, { model.motion = motion.copy(fps = fps) }, label = { Text("$fps fps") })
+            FilterChip(motion.fps == fps, { model.animate(motion.copy(fps = fps)) }, label = { Text("$fps fps") })
         }
     }
-    val long = model.rangeError == null && model.end - model.start > AnimatedImage.LONG_CLIP_MS
+    val long = model.end - model.start > AnimatedImage.LONG_CLIP_MS
     Text(if (long) "Animated images grow with every frame. For chats, keep it under about 10 seconds."
         else if (model.format == LocalFormat.WEBP) "WebP is smaller and more colourful than GIF; GIF works everywhere."
         else "Plays in a loop without sound. GIF works in nearly every app.",

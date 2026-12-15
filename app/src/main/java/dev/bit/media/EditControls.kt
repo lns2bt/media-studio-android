@@ -7,7 +7,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
@@ -40,22 +39,21 @@ internal fun NumberOption(label: String, value: Int, presets: List<Int>, range: 
 }
 
 @Composable
-internal fun TimingControls(model: LocalConverterModel, info: LocalInfo, busy: Boolean) {
+internal fun TimingControls(model: LocalConverterModel, info: LocalInfo, busy: Boolean, saveFrame: (AssetSpec) -> Unit) {
     ChipRow {
         OutlinedButton(model::fullRange) { Text("Full length") }
         for (seconds in listOf(5, 10, 15, 30, 60)) {
-            OutlinedButton({ model.duration(seconds) }, enabled = model.rangeError == null) { Text("$seconds s") }
+            OutlinedButton({ model.duration(seconds) }) { Text("$seconds s") }
         }
     }
     if (info.video) {
-        val context = LocalContext.current
-        val prompt = rememberNotificationPrompt()
         var dialog by rememberSaveable { mutableStateOf(false) }
-        TextButton({ dialog = true }, enabled = !busy && model.rangeError == null) { Text("Save frame…") }
+        TextButton({ dialog = true }, enabled = !busy) { Text("Save frame…") }
         if (dialog) {
             var start by rememberSaveable { mutableStateOf(true) }
             var png by rememberSaveable { mutableStateOf(true) }
-            val time = if (start) model.start else maxOf(model.start, model.end - 40L)
+            val time = if (start) model.frameIndex?.firstIncluded(model.start) ?: model.start
+                else model.frameIndex?.lastIncluded(model.start, model.end) ?: endPreviewMs(model.start, model.end, info.fps)
             AlertDialog(onDismissRequest = { dialog = false }, title = { Text("Save frame") }, text = {
                 Column {
                     ChipRow {
@@ -71,9 +69,8 @@ internal fun TimingControls(model: LocalConverterModel, info: LocalInfo, busy: B
             }, confirmButton = {
                 TextButton(enabled = !busy, onClick = {
                     val title = ExportName.base(info.title, model.name, "") + " · ${time}ms"
-                    DownloadService.startAsset(context, AssetSpec(title, frameMs = time, png = png), model.uri)
                     dialog = false
-                    prompt {}
+                    saveFrame(AssetSpec(title, frameMs = time, png = png))
                 }) { Text("Save") }
             }, dismissButton = { TextButton({ dialog = false }) { Text("Cancel") } })
         }
@@ -88,20 +85,22 @@ internal fun EditControls(model: LocalConverterModel, info: LocalInfo) {
         FilterChip(edits.mute, { model.applyEdits(edits.copy(mute = !edits.mute)) },
             label = { Text(if (edits.mute) "Muted" else "Mute video") })
     }
-    var expanded by rememberSaveable { mutableStateOf(false) }
     val length = edits.outputMs(model.end - model.start)
     if (edits.needsEncoder || edits.crf != model.defaultCrf) {
-        Hint("Output ≈ ${LocalTime.format(length)} · ${edits.speed}×" +
+        Hint("Output ≈ ${LocalTime.format(length)}" +
+            (if (edits.speed != 1.0) " · ${edits.speed}×" else "") +
             (if (edits.height > 0) " · ≤ ${edits.height}p" else "") +
             (if (info.audio && !edits.mute) " · ${edits.volume}% · fades ${edits.fadeIn}/${edits.fadeOut} ms" else ""))
     }
-    TextButton({ expanded = !expanded }) { Text(if (expanded) "Hide advanced settings" else "Advanced settings ▾") }
-    if (!expanded) return
-    Hint("Preview plays the source. Effects apply on export. Changing track mode resets effects.")
+    if (info.audio) Hint("Use A / B to compare audio. Fades apply on export.")
     if (model.format == LocalFormat.ORIGINAL)
-        Hint("Effects switch from stream copy to ${if (video) "H.264" else "MP3"}. Mute works without encoding.")
-    NumberOption("Speed", (edits.speed * 100).roundToInt(), listOf(25, 50, 100, 150, 200, 400), 25..400, "%") {
-        model.applyEdits(edits.copy(speed = it / 100.0))
+        Hint("Effects switch from stream copy to ${if (video) "H.264" else "MP3"}." +
+            if (video && info.audio) " Mute works without encoding." else "")
+    if (info.audio && !edits.mute) {
+        NumberOption("Volume", edits.volume, listOf(50, 100, 125, 150), 0..300, "%") {
+            model.applyEdits(edits.copy(volume = it))
+        }
+        if (edits.volume > 100) Hint("Boosting may cause clipping.")
     }
     if (video) {
         NumberOption("Max. height", edits.height, listOf(0, 480, 720, 1080), 0..4320, "p", "Original") {
@@ -113,10 +112,6 @@ internal fun EditControls(model: LocalConverterModel, info: LocalInfo) {
         }
     }
     if (info.audio && !edits.mute) {
-        NumberOption("Volume", edits.volume, listOf(50, 100, 125, 150), 0..300, "%") {
-            model.applyEdits(edits.copy(volume = it))
-        }
-        if (edits.volume > 100) Hint("Boosting may cause clipping.")
         for (intro in listOf(true, false)) {
             NumberOption(if (intro) "Fade in" else "Fade out", if (intro) edits.fadeIn else edits.fadeOut,
                 listOf(0, 250, 500, 1000, 2000), 0..60000, " ms", "Off") {
@@ -128,6 +123,16 @@ internal fun EditControls(model: LocalConverterModel, info: LocalInfo) {
             NumberOption("Audio bitrate", edits.bitrate, listOf(0, 128, 192, 256, 320), 0..320, " kb/s", "Auto") {
                 model.applyEdits(edits.copy(bitrate = if (it == 0) 0 else it.coerceAtLeast(32)))
             }
+        }
+    }
+    var extended by rememberSaveable { mutableStateOf(false) }
+    TextButton({ extended = !extended }) {
+        Text(if (extended) "Extended options ▴" else "Extended options ▾")
+    }
+    if (extended) {
+        Hint("Playback speed affects preview and export.")
+        NumberOption("Speed", (edits.speed * 100).roundToInt(), listOf(25, 50, 100, 150, 200, 400), 25..400, "%") {
+            model.applyEdits(edits.copy(speed = it / 100.0))
         }
     }
     OutlinedButton({ model.applyEdits(Edits(crf = model.defaultCrf)) }) { Text("Reset effects") }

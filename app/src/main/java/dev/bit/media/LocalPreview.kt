@@ -1,388 +1,274 @@
 package dev.bit.media
 
 import android.content.Context
-import android.media.AudioAttributes
-import android.media.MediaPlayer
 import android.net.Uri
-import androidx.compose.foundation.Canvas
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.AbsoluteAlignment
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.*
+import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.delay
-import kotlin.math.abs
-import kotlin.math.roundToInt
-import kotlin.math.roundToLong
-import kotlin.math.sqrt
 
-// No display surface: video sources are auditioned through their audio track.
-private class ClipPlayer(private val context: Context, private val uri: Uri) {
-    private var player: MediaPlayer? = null
-    var loop = false
-    private var loopStart = 0L
-    private fun finish() {
-        val p = player ?: return
-        if (!loop || auditioning) { stop(); return }
-        playing = false
-        position = loopStart
-        runCatching {
-            if (p.isPlaying) p.pause()
-            p.seekTo(loopStart, MediaPlayer.SEEK_CLOSEST)
-        }.onFailure { stop(); error = true }
-    }
-    var active by mutableStateOf(false)
+private val Play = symbol("Play", "M7 4v16l13-8z")
+private val Pause = symbol("Pause", "M6 4h4v16H6z M14 4h4v16h-4z")
+private val Repeat = symbol("Repeat", "M17 2l4 4-4 4V7H5v4H3V5h14z M7 22l-4-4 4-4v3h12v-4h2v6H7z")
+private val Start = symbol("Start", "M5 5h2v14H5z M19 5L8 12l11 7z")
+private val End = symbol("End", "M17 5h2v14h-2z M5 5l11 7-11 7z")
+internal val Stage = Color(0xff141820)
+internal val Mint = Color(0xff77e3cc)
+internal val Amber = Color(0xffffc487)
+
+/** The cursor may be outside the selection when setting a new in/out point. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal class ClipPlayer(private val info: LocalInfo, initial: Long) : Player.Listener {
+    private val duration = info.durationMs
+    private val audio = PreviewAudio()
+    private val handler = Handler(Looper.getMainLooper())
+    private var scrubbing = false
+    private var outBoundary: Long? = null
+    val thumbnails = FilmstripCache()
+    var index by mutableStateOf<FrameIndex?>(null)
+        private set
+    var compare by mutableStateOf(false)
+    var modified by mutableStateOf(false)
+    var atOut by mutableStateOf(false)
+        private set
+    val frameNumber get() = index?.number(position, atOut, playing) ?: -1
+    var engine by mutableStateOf<ExoPlayer?>(null)
+        private set
+    var position by mutableLongStateOf(initial)
         private set
     var playing by mutableStateOf(false)
         private set
-    var position by mutableLongStateOf(0)
+    var failed by mutableStateOf(false)
         private set
-    var error by mutableStateOf(false)
+    var ratio by mutableFloatStateOf(16f / 9f)
         private set
-    var auditioning by mutableStateOf(false)
-        private set
-    var limit = 0L
-        private set
+    var loop = false
+    private var first = 0L
+    private var limit = duration
+    private var audition = false
 
-    fun stop(reset: Boolean = true) {
-        val old = player
-        player = null
-        active = false
+    fun updateIndex(value: FrameIndex?) {
+        if (index === value) return
+        index = value
+        if (atOut && !playing && !scrubbing) engine?.seekTo(decodeTime(outBoundary))
+    }
+
+    fun open(context: Context, uri: Uri, outStart: Long?) {
+        engine = audio.createPlayer(context).also {
+            it.setAudioAttributes(AudioAttributes.DEFAULT, true)
+            it.setHandleAudioBecomingNoisy(true)
+            it.addListener(this)
+            outBoundary = outStart
+            atOut = outStart != null || position == duration
+            it.setMediaItem(MediaItem.fromUri(uri), decodeTime(outStart))
+            it.prepare()
+        }
+    }
+
+    fun release() {
+        handler.removeCallbacksAndMessages(null)
+        engine?.removeListener(this)
+        engine?.release()
+        engine = null
+    }
+
+    override fun onVideoSizeChanged(size: VideoSize) {
+        if (size.width > 0 && size.height > 0) ratio = size.width * size.pixelWidthHeightRatio / size.height
+    }
+
+    override fun onPlayerError(error: PlaybackException) {
+        failed = true
+        pause()
+    }
+
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        playing = playWhenReady
+    }
+
+    override fun onPlaybackStateChanged(playbackState: Int) {
+        if (playbackState == Player.STATE_ENDED && playing) finish()
+    }
+
+    fun pause() {
+        engine?.pause()
         playing = false
-        auditioning = false
-        if (reset) position = 0
-        old?.release()
+    }
+
+    // Display the actual OUT time while showing the last included picture.
+    private fun decodeTime(outStart: Long?): Long {
+        return if (info.video && (outStart != null || position == duration))
+            index?.lastIncluded(outStart ?: 0L, position) ?: endPreviewMs(outStart ?: 0L, position, info.fps)
+        else position.coerceAtMost(duration - 1)
+    }
+
+    fun listen(volume: Int, speed: Float) {
+        modified = volume != 100 || speed != 1f
+        if (!modified) compare = false
+        engine?.let { audio.apply(it, if (compare) 100 else volume, if (compare) 1f else speed) }
+    }
+
+    // Let Media3 skip superseded decodes during bursts. Always settle on an exact seek,
+    // including after cancellation or a drag that ends by lifting a second finger.
+    private val settle = Runnable { seek(position, outBoundary) }
+    fun scrub(ms: Long, finished: Boolean = false, outStart: Long? = null) {
+        if (finished || !info.video) {
+            seek(ms, outStart)
+            return
+        }
+        if (!scrubbing) {
+            pause()
+            engine?.isScrubbingModeEnabled = true
+            scrubbing = true
+        }
+        position = ms.coerceIn(0, duration)
+        outBoundary = outStart
+        atOut = outStart != null || position == duration
+        engine?.seekTo(decodeTime(outStart))
+        handler.removeCallbacks(settle)
+        handler.postDelayed(settle, 120)
+    }
+
+    fun seek(ms: Long, outStart: Long? = null) {
+        if (scrubbing) {
+            handler.removeCallbacks(settle)
+            engine?.isScrubbingModeEnabled = false
+            scrubbing = false
+        }
+        pause()
+        position = ms.coerceIn(0, duration)
+        outBoundary = outStart
+        atOut = outStart != null || position == duration
+        engine?.seekTo(decodeTime(outStart))
+    }
+
+    fun step(forward: Boolean) {
+        val target = index?.step(position, forward, atOut, playing) ?: return
+        // Stepping forward from an exclusive OUT can change the image at the same timestamp.
+        if (target != position || (atOut && forward && position < duration)) seek(target)
     }
 
     fun toggle(start: Long, end: Long) {
-        if (auditioning) stop()
-        if (active) {
-            if (playing) position = player?.currentPosition?.toLong() ?: start
-            stop(false)
-            return
-        }
-        val resume = position.takeIf { it in start until end } ?: start
-        loopStart = start
-        play(resume, end)
+        if (playing) {
+            val now = engine?.currentPosition?.coerceIn(0, duration) ?: position
+            seek(index?.playingFrameTime(now) ?: now)
+        } else play(start, end, false)
     }
 
-    fun audition(start: Long, end: Long) {
-        stop()
-        auditioning = true
-        play(start, end)
-    }
-
-    private fun play(resume: Long, end: Long) {
+    fun play(start: Long, end: Long, previewEdge: Boolean = true) {
+        if (failed) return
+        if (scrubbing) seek(position, outBoundary)
+        atOut = false
+        first = start
         limit = end
-        error = false
-        try {
-            val p = MediaPlayer()
-            player = p
-            active = true
-            position = resume
-            p.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-            p.setOnErrorListener { failed, _, _ ->
-                if (player === failed) { stop(); error = true }
-                true
-            }
-            p.setOnCompletionListener { if (player === it && playing) finish() }
-            fun begin() {
-                if (player === p) {
-                    p.start()
-                    playing = true
-                }
-            }
-            p.setOnSeekCompleteListener { begin() }
-            p.setOnPreparedListener {
-                if (player === it) {
-                    if (resume == 0L) begin() else {
-                        it.seekTo(resume, MediaPlayer.SEEK_CLOSEST)
-                    }
-                }
-            }
-            p.setDataSource(context, uri)
-            p.prepareAsync()
-        } catch (_: Exception) {
-            stop()
-            error = true
+        audition = previewEdge
+        if (previewEdge || position !in start until end || engine?.playbackState == Player.STATE_ENDED) seek(start)
+        engine?.play()
+    }
+
+    private fun finish() {
+        if (loop && !audition) {
+            position = first
+            engine?.seekTo(first)
+            engine?.play()
+        } else {
+            seek(limit, first)
         }
     }
 
     fun tick() {
-        if (!playing) return
-        position = player?.currentPosition?.toLong() ?: return
+        val p = engine ?: return
+        if (p.playbackState != Player.STATE_READY) return
+        position = p.currentPosition.coerceIn(0, duration)
         if (position >= limit) finish()
     }
 }
 
 @Composable
-internal fun LocalPreview(model: LocalConverterModel, info: LocalInfo) {
-    val uri = model.uri ?: return
+internal fun rememberClipPlayer(uri: Uri, info: LocalInfo, model: LocalConverterModel): ClipPlayer {
     val context = LocalContext.current.applicationContext
     val owner = LocalLifecycleOwner.current
-    val player = remember(uri) { ClipPlayer(context, uri) }
-    SideEffect { player.loop = model.loop }
+    var cursor by rememberSaveable(uri) { mutableLongStateOf(0) }
+    var previewingOut by rememberSaveable(uri) { mutableStateOf(false) }
+    val player = remember(uri) { ClipPlayer(info, cursor) }
+    val loop = model.loop
+    val index = model.frameIndex
+    SideEffect { player.loop = loop; player.updateIndex(index) }
     DisposableEffect(owner, player) {
+        player.updateIndex(index)
+        player.open(context, uri, model.start.takeIf { previewingOut && cursor == model.end })
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) player.stop()
+            if (event == Lifecycle.Event.ON_STOP) player.pause()
         }
         owner.lifecycle.addObserver(observer)
-        onDispose { owner.lifecycle.removeObserver(observer); player.stop() }
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            player.release()
+        }
     }
-    LaunchedEffect(player, model.start, model.end, model.rangeError) { player.stop() }
-    LaunchedEffect(player, player.active) {
-        while (player.active) {
+    LaunchedEffect(player) {
+        snapshotFlow { player.position to player.atOut }.collect { (ms, out) ->
+            cursor = ms
+            previewingOut = out
+        }
+    }
+    val edits = model.edits
+    val volume = if (edits.mute || model.format.animated) 0 else edits.volume
+    LaunchedEffect(player, volume, edits.speed, player.compare) {
+        player.listen(if (info.audio) volume else 100, edits.speed.toFloat())
+    }
+    LaunchedEffect(player.playing) {
+        while (player.playing) {
             player.tick()
-            delay((player.limit - player.position).coerceIn(10L, 40L))
+            delay(20)
         }
     }
-
-    var boundary by remember(uri) { mutableStateOf<Boolean?>(null) }
-    val position = player.position.takeIf { player.active || it > 0 }
-    val select: (Boolean) -> Unit = {
-        if (it != boundary && player.auditioning) player.stop()
-        boundary = it
-    }
-    if (info.video) MarkerFrames(uri, info.durationMs, model.start, model.end, boundary, select)
-    LocalTimeline(info.durationMs, model.start, model.end, model.wave,
-        position, boundary, select, model::move)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text("0:00", style = MaterialTheme.typography.labelSmall)
-        Text(LocalTime.format(info.durationMs), style = MaterialTheme.typography.labelSmall)
-    }
-    val hint = when {
-        !info.audio -> "No audio track. Use the timeline to trim this video."
-        model.loading -> null
-        model.wave.isEmpty() -> "Waveform unavailable. You can still preview and trim the audio."
-        model.wave.none { it.isFinite() && abs(it) > 0f } -> "This audio track appears silent."
-        else -> null
-    }
-    if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall)
-    boundary?.let { isStart ->
-        val current = if (isStart) model.start else model.end
-        val low = if (isStart) 0L else model.start + 1
-        val high = if (isStart) model.end - 1 else info.durationMs
-        Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer) {
-            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                val name = if (isStart) "start" else "end"
-                Text("Fine trim · $name", style = MaterialTheme.typography.titleSmall)
-                key(uri, isStart) {
-                    FineWave(info.durationMs, current, low, high, model.start, model.end,
-                        model.wave, position, isStart) { model.move(isStart, it) }
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween) {
-                    for (earlier in listOf(true, false)) {
-                        if (!earlier) Text(LocalTime.format(current), style = MaterialTheme.typography.labelLarge)
-                        val label = "Move $name ${if (earlier) "earlier" else "later"} by 0.1 seconds"
-                        OutlinedButton(onClick = {
-                            model.move(isStart, if (earlier) current - minOf(100L, current - low)
-                                else current + minOf(100L, high - current))
-                        }, enabled = if (earlier) current > low else current < high,
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                            modifier = Modifier.semantics { contentDescription = label }) {
-                            Text(if (earlier) "−0.1 s" else "+0.1 s")
-                        }
-                    }
-                }
-                if (info.audio) {
-                    val length = minOf(2000L, model.end - model.start)
-                    FilledTonalButton(enabled = model.rangeError == null, onClick = {
-                        if (player.auditioning) player.stop()
-                        else if (isStart) player.audition(model.start, model.start + length)
-                        else player.audition(model.end - length, model.end)
-                    }) {
-                        Text(if (player.auditioning) "Stop audition"
-                            else if (length < 2000) "Audition short selection"
-                            else if (isStart) "Audition first 2 s" else "Audition last 2 s")
-                    }
-                }
-            }
-        }
-    } ?: Text("Select a marker to fine-tune that boundary.", style = MaterialTheme.typography.bodySmall)
-    if (info.audio) {
-        OutlinedButton(enabled = model.rangeError == null,
-            onClick = { player.toggle(model.start, model.end) }) {
-            Text(when {
-                player.auditioning -> "Play selected audio"
-                player.playing -> "Pause audio"
-                player.active -> "Cancel preview"
-                player.position > model.start -> "Resume audio"
-                else -> "Play selected audio"
-            })
-        }
-        FilterChip(model.loop, model::toggleLoop, label = { Text("Loop selection") })
-        if (player.error) Text("Audio preview is unavailable for this file.",
-            style = MaterialTheme.typography.bodySmall)
-    }
+    return player
 }
 
-private fun DrawScope.peaks(samples: List<Float>, left: Float, width: Float, amplitude: Float,
-    color: (Float) -> Color) {
-    if (samples.isEmpty()) return
-    // Pool peaks per physical bar so short transients survive downsampling.
-    val bars = (width / 3.dp.toPx()).toInt().coerceIn(1, samples.size)
-    for (i in 0 until bars) {
-        val first = (i.toLong() * samples.size / bars).toInt()
-        val next = ((i + 1L) * samples.size / bars).toInt()
-        var peak = 0f
-        for (j in first until next) if (samples[j].isFinite()) peak = maxOf(peak, abs(samples[j]))
-        val height = sqrt(peak.coerceIn(0f, 1f)) * amplitude
-        val x = left + width * (i + .5f) / bars
-        if (height > 0) drawLine(color(x), Offset(x, center.y - height),
-            Offset(x, center.y + height), 2.dp.toPx())
+@Composable
+internal fun Transport(model: LocalConverterModel, player: ClipPlayer) {
+    Row(Modifier.fillMaxWidth().background(Stage).padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+        IconButton({ player.seek(model.start) }) { Icon(Start, "Go to start", tint = Color.White) }
+        StepOrSkip(false, player)
+        FilledIconButton({ player.toggle(model.start, model.end) }, enabled = !player.failed,
+            colors = IconButtonDefaults.filledIconButtonColors(containerColor = Mint, contentColor = Stage)) {
+            if (player.playing) Icon(Pause, "Pause") else Icon(Play, "Play selection")
+        }
+        StepOrSkip(true, player)
+        IconButton({ player.seek(model.end, model.start) }) { Icon(End, "Go to end", tint = Color.White) }
+        IconToggleButton(model.loop, { model.toggleLoop() }) {
+            Icon(Repeat, "Loop selection", tint = if (model.loop) Mint else Color.LightGray,
+                modifier = if (model.loop) Modifier.background(Mint.copy(alpha = .2f), CircleShape).padding(3.dp)
+                    else Modifier)
+        }
     }
 }
 
 @Composable
-private fun FineWave(duration: Long, current: Long, low: Long, high: Long, start: Long,
-    end: Long, wave: List<Float>, position: Long?, isStart: Boolean, move: (Long) -> Unit) {
-    if (duration <= 0) return
-    val span = (duration / 4).coerceIn(minOf(400L, duration), 4000L)
-    // Follow external edits, but keep time under the finger stable throughout a drag.
-    var heldOrigin by remember { mutableStateOf<Long?>(null) }
-    val origin = heldOrigin ?: (current - span / 2).coerceIn(0L, duration - span)
-    var cursor by remember { mutableDoubleStateOf(0.0) }
-    var pixels by remember { mutableIntStateOf(1) }
-    val colors = MaterialTheme.colorScheme
-    val ink = if (isStart) colors.primary else colors.tertiary
-    val name = if (isStart) "start" else "end"
-    Canvas(Modifier.fillMaxWidth().height(64.dp)
-        .background(colors.surface, MaterialTheme.shapes.small)
-        .onSizeChanged { pixels = it.width.coerceAtLeast(1) }
-        .draggable(rememberDraggableState { delta ->
-            cursor = (cursor + delta.toDouble() / pixels * span)
-                .coerceIn(maxOf(origin, low).toDouble(), minOf(origin + span, high).toDouble())
-            move(cursor.roundToLong())
-        }, Orientation.Horizontal, onDragStarted = {
-            cursor = current.toDouble()
-            heldOrigin = origin
-        }, onDragStopped = { heldOrigin = null })
-        .semantics {
-            contentDescription = "Fine trim selection $name"
-            stateDescription = LocalTime.format(current)
-            progressBarRangeInfo = ProgressBarRangeInfo(current.toFloat(), low.toFloat()..high.toFloat())
-            setProgress { move(it.roundToLong().coerceIn(low, high)); true }
-        }) {
-        fun x(time: Double) = ((time - origin) / span * size.width).toFloat().coerceIn(0f, size.width)
-        val left = x(start.toDouble())
-        val right = x(end.toDouble())
-        val mid = center.y
-        drawRect(ink.copy(alpha = .09f), Offset(left, 0f), Size(right - left, size.height))
-        drawLine(colors.outlineVariant, Offset(0f, mid), Offset(size.width, mid))
-        if (wave.isNotEmpty()) {
-            val binMs = duration.toDouble() / wave.size
-            val first = (origin / binMs).toInt().coerceIn(wave.indices)
-            val last = ((origin + span) / binMs).toInt().coerceIn(wave.indices)
-            // Each rectangle occupies the actual time interval summarized by one source peak.
-            for (i in first..last) {
-                val a = x(i * binMs)
-                val b = x((i + 1) * binMs)
-                val v = wave[i]
-                if (v.isFinite() && b > a) {
-                    val h = sqrt(abs(v).coerceAtMost(1f)) * mid * .78f
-                    drawRect(ink.copy(alpha = .58f), Offset(a, mid - h), Size(b - a, h * 2))
-                }
-            }
-        }
-        position?.takeIf { it in origin..(origin + span) }?.let {
-            val p = x(it.toDouble())
-            drawLine(colors.onSurface, Offset(p, 0f), Offset(p, size.height), 1.dp.toPx())
-        }
-        val mark = x(current.toDouble())
-        drawLine(ink, Offset(mark, 0f), Offset(mark, size.height), 3.dp.toPx())
-    }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(LocalTime.format(origin), style = MaterialTheme.typography.labelSmall)
-        Text(LocalTime.format(origin + span), style = MaterialTheme.typography.labelSmall)
-    }
-    if (wave.isNotEmpty() && duration.toDouble() / wave.size > span.toDouble() / pixels) {
-        val bin = LocalTime.format((duration.toDouble() / wave.size).roundToLong().coerceAtLeast(1L))
-        Text("One peak covers about $bin. Use audio to judge cuts within a peak.",
-            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-    }
-}
-
-@Composable
-private fun LocalTimeline(duration: Long, start: Long, end: Long, wave: List<Float>, position: Long?,
-    selected: Boolean?, select: (Boolean) -> Unit, move: (Boolean, Long) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val density = LocalDensity.current
-    BoxWithConstraints(Modifier.fillMaxWidth().height(112.dp)
-        .background(colors.surfaceContainer, MaterialTheme.shapes.medium),
-        contentAlignment = AbsoluteAlignment.TopLeft) {
-        val inset = with(density) { 24.dp.toPx() }
-        val width = (constraints.maxWidth - 2 * inset).coerceAtLeast(1f)
-        fun x(ms: Long) = inset + (width * (ms.toDouble() / duration)).toFloat()
-        Canvas(Modifier.fillMaxSize()) {
-            val top = 28.dp.toPx()
-            val bottom = size.height - top
-            val mid = size.height / 2
-            drawRect(colors.primaryContainer, Offset(x(start), top), Size(x(end) - x(start), bottom - top))
-            drawLine(colors.outline, Offset(inset, mid), Offset(inset + width, mid))
-            peaks(wave, inset, width, mid - top) { xx ->
-                if (xx in x(start)..x(end)) colors.primary else colors.outline
-            }
-            drawLine(colors.primary, Offset(x(start), 24.dp.toPx()), Offset(x(start), bottom), 2.dp.toPx())
-            drawLine(colors.tertiary, Offset(x(end), top), Offset(x(end), size.height - 24.dp.toPx()), 2.dp.toPx())
-            position?.let {
-                drawLine(colors.onSurface, Offset(x(it.coerceIn(start, end)), top),
-                    Offset(x(it.coerceIn(start, end)), bottom), 2.dp.toPx())
-            }
-        }
-        listOf(true, false).forEach { isStart ->
-            val current = if (isStart) start else end
-            // Keep the touch targets in separate lanes even for a one-millisecond selection.
-            val latest by rememberUpdatedState(current)
-            var cursor by remember { mutableDoubleStateOf(0.0) }
-            val low = if (isStart) 0L else start + 1
-            val high = if (isStart) end - 1 else duration
-            Box(Modifier.absoluteOffset {
-                IntOffset((x(current) - inset).roundToInt(), if (isStart) 0 else 64.dp.roundToPx())
-            }.size(48.dp)
-                .clickable { select(isStart) }
-                .draggable(rememberDraggableState { delta ->
-                    cursor = (cursor + delta.toDouble() / width * duration)
-                        .coerceIn(low.toDouble(), high.toDouble())
-                    move(isStart, cursor.roundToLong())
-                }, Orientation.Horizontal, onDragStarted = { select(isStart); cursor = latest.toDouble() })
-                .clearAndSetSemantics {
-                    contentDescription = if (isStart) "Selection start" else "Selection end"
-                    stateDescription = LocalTime.format(current)
-                    this.selected = selected == isStart
-                    onClick("Fine-tune boundary") { select(isStart); true }
-                    progressBarRangeInfo = ProgressBarRangeInfo(current.toFloat(), low.toFloat()..high.toFloat())
-                    setProgress { value -> select(isStart); move(isStart, value.roundToLong()); true }
-                }, contentAlignment = Alignment.Center) {
-                val markerColor = if (isStart) colors.primary else colors.tertiary
-                Surface(shape = CircleShape, color = markerColor,
-                    border = if (selected == isStart) androidx.compose.foundation.BorderStroke(
-                        2.dp, colors.onSurface) else null) {
-                    Text(if (isStart) "S" else "E", Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        style = MaterialTheme.typography.labelLarge)
-                }
-            }
-        }
+private fun StepOrSkip(forward: Boolean, player: ClipPlayer) {
+    val frame = player.index?.canStep == true
+    val sign = if (forward) "+" else "−"
+    val label = if (frame) { if (forward) "Next frame" else "Previous frame" } else "Seek $sign 5 seconds"
+    IconButton({
+        if (frame) player.step(forward) else player.seek(player.position + if (forward) 5000L else -5000L)
+    }, Modifier.semantics { contentDescription = label }) {
+        Text(sign + if (frame) "1f" else "5s", style = MaterialTheme.typography.labelLarge, color = Color.White)
     }
 }

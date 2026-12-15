@@ -33,7 +33,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /** A decoded frame; [exact] is false when only the nearest keyframe could be read. */
-private class Frame(val image: Bitmap, val exact: Boolean)
+internal class Frame(val image: Bitmap, val exact: Boolean)
 
 /**
  * Decodes single video frames from one source. Calls are serialized because a retriever is
@@ -43,7 +43,7 @@ private class Frame(val image: Bitmap, val exact: Boolean)
  * Android closes its descriptor right away, and some providers then serve only the first frame.
  * A failed decode reopens the source once, then falls back to the nearest keyframe.
  */
-private class FrameSource(private val context: Context, private val uri: Uri) {
+internal class FrameSource(private val context: Context, private val uri: Uri) {
     private val lock = Any()
     private var asset: AssetFileDescriptor? = null
     private var retriever: MediaMetadataRetriever? = null
@@ -71,7 +71,7 @@ private class FrameSource(private val context: Context, private val uri: Uri) {
     fun frame(ms: Long, durationMs: Long, maxSide: Int, wanted: () -> Boolean): Frame? = synchronized(lock) {
         if (closed || !wanted()) return null
         // The very last instant often has no decodable frame; step back slightly.
-        val us = ms.coerceIn(0L, maxOf(0L, durationMs - 40)) * 1000
+        val us = ms.coerceIn(0L, durationMs - 1) * 1000
         fun attempt(option: Int): Bitmap? = try {
             open().getScaledFrameAtTime(us, option, maxSide, maxSide)
         } catch (e: Exception) {
@@ -175,7 +175,7 @@ private fun FrameTile(source: FrameSource, durationMs: Long, ms: Long, isStart: 
             Surface(Modifier.align(Alignment.BottomStart).padding(6.dp), shape = MaterialTheme.shapes.small,
                 color = ink, contentColor = if (isStart) colors.onPrimary else colors.onTertiary) {
                 // "≈" marks a nearby keyframe shown because the exact frame could not be decoded.
-                val approx = if (!exact && !stale) "≈ " else ""
+                val approx = if (!isStart || !exact && !stale) "≈ " else ""
                 Text("${name.first()}  $approx${LocalTime.format(ms)}", Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     style = MaterialTheme.typography.labelMedium)
             }

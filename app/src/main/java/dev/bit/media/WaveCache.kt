@@ -24,13 +24,14 @@ internal object WaveCache {
         }
     }.getOrNull()
 
-    private fun folder(context: Context) = File(context.cacheDir, "waveforms-v2")
+    private fun folder(context: Context) = File(context.cacheDir, "waveforms-v3")
 
     @Synchronized fun get(context: Context, key: String): Entry? {
         val file = File(folder(context), key)
         return runCatching {
             DataInputStream(file.inputStream().buffered()).use { input ->
-                val info = LocalInfo(input.readUTF(), input.readLong(), input.readBoolean(), input.readBoolean(), input.readUTF())
+                val info = LocalInfo(input.readUTF(), input.readLong(), input.readBoolean(), input.readBoolean(),
+                    input.readUTF(), input.readDouble())
                 require(info.durationMs > 0 && (info.audio || info.video))
                 val count = input.readInt()
                 require(count == if (info.audio) BINS else 0)
@@ -46,7 +47,8 @@ internal object WaveCache {
             try {
                 DataOutputStream(part.outputStream().buffered()).use { out ->
                     with(entry.info) {
-                        out.writeUTF(title); out.writeLong(durationMs); out.writeBoolean(video); out.writeBoolean(audio); out.writeUTF(details)
+                    out.writeUTF(title); out.writeLong(durationMs); out.writeBoolean(video); out.writeBoolean(audio); out.writeUTF(details)
+                    out.writeDouble(fps)
                     }
                     out.writeInt(entry.peaks.size)
                     entry.peaks.forEach(out::writeFloat)

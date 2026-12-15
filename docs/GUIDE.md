@@ -29,30 +29,42 @@ HTML and plain-text scans are limited to 3 MiB. This mode reads the initial docu
 ## Converter
 
 1. Open **Converter** and choose a local audio or video document using Android's file picker.
-2. Follow the waveform, preview the sound, then drag the start and end markers or enter precise times in the text fields. Video files use the same audio-only preview.
-3. Keep the original format or choose a target codec. For a video with sound, turn on **Audio only** to switch to audio formats. MP3 is the initial default. Select **Keep original codec** to extract the audio without transcoding.
-4. Export to Downloads. The original document is never overwritten. Both destinations share the active export and its cancellation control.
+2. The editor opens when the source has been inspected. Tap **Play** to watch or listen. Drag **IN** and **OUT**, or tap their time fields to enter exact times.
+3. Under **Output**, keep the original codec or choose a target. For a video with sound, select **Audio only** to switch to audio formats. MP3 is the initial default. Select **Keep original codec** to extract the audio without transcoding.
+4. Check the duration and track summary at the bottom, then tap **Export**. The original document is never overwritten. Both destinations share the active export and its cancellation control.
+
+### Moving around the editor
+
+- Tap the timeline to seek. Drag the white playhead to scrub, then use **Set IN** or **Set OUT**. Tap the picture to play or pause; double-tap its left or right side to skip five seconds.
+- With video and sound, tap **Film + wave** to choose the filmstrip, waveform or both. Pinch or use **− / +** to zoom. Swipe away from the playhead to pan, or drag the overview under the timeline. Tap the zoom value to see the whole file again.
+- Use **−1f / +1f** to step through video. Tap the video timecode to switch to a zero-based frame number. **≈** means the number is estimated from the frame rate. Audio uses five-second jumps instead.
+- Diamonds indicate detected keyframes. Tap **‹◆ / ◆›** to jump to one. **Snap** attracts timeline taps, the playhead and dragged trim handles to nearby keyframes. Exact time entry, nudges and single-frame steps still work between keyframes.
+- Expand the picture for full screen. Tap to show or hide controls, swipe horizontally to scrub or pinch to zoom in and drag to inspect details. **Reset zoom** restores swipe seeking. Back returns to editing. Zoom affects only the monitor.
+- Drag a handle to move a boundary. Hold it for a closer view, or double-tap it for exact entry. **Step** cycles between 100, 10 and 1 ms. Hold a nudge button to repeat. **Play start** and **Play end** preview up to two seconds at that edge.
+- Hold inside the selection and slide to move both boundaries at once. Tap with two fingers to undo. The top bar also provides undo, redo and a **?** gesture guide.
+- Tap the title or **File** for details, naming and the last result. Back returns to the file screen. Choose **Resume editing** to return to the current session, **Change file** for a new source or **Reset** to clear it.
+- Android indexes video timestamps in the background. OUT is exclusive: its preview shows the last included frame, whereas **Set OUT** excludes the frame at the chosen timestamp. The editor works in milliseconds. If the index is unavailable or too large, frame navigation uses the average rate when known, which can drift on variable-rate video. Keyframe controls require detected sync samples. Stream copy may cut differently from the preview; re-encode for precise cuts. Unsupported Android playback formats can still be exported if FFmpeg can read them.
 
 ### Quick actions and advanced output
 
 - Tap **Full length** to reset just the markers. The duration buttons extend from the current start, stopping at the end of the source. Local times accept decimal points and commas.
-- **Loop selection** repeats the source audio. **Save frame…** exports the closest frame at the start or shortly before the end as JPEG or PNG.
-- Choose **Mute video** to remove audio. Use **Keep original codec** for stream copy. Re-encoding enables precise cuts and effects.
-- Expand **Advanced settings**. Tap a preset or **Edit** beside a parameter for a number. Speed ranges from 25% to 400%. Volume, fades in output milliseconds, audio bitrate, maximum video height and codec quality (CRF) depend on which tracks and codec you selected. A lower CRF generally yields a larger, higher quality file. Speed and filters automatically select H.264 or MP3 when starting in copy mode. Audition plays the original, so check the saved result for effects.
+- The loop button repeats the selected source. **Save frame…** exports the closest frame at the start or shortly before the end as JPEG or PNG.
+- Choose **Effects → Mute video** to remove audio. Use **Keep original codec** for stream copy. Re-encoding enables precise cuts and effects.
+- Under **Effects**, tap a preset or **Edit** beside a parameter for a number. Volume, fades in output milliseconds, audio bitrate, maximum video height and codec quality (CRF) depend on the selected tracks and codec. A lower CRF generally yields a larger, higher quality file. Filters that need encoding automatically select H.264 or MP3 in copy mode.
+- After changing volume or mute, tap **B Edited** to hear **A Original** and tap again to return. This only changes monitoring. **Effects → Extended options** contains speed (25–400%), which also participates in A/B playback. Fades, resizing and encoding apply on export.
 - Each track mode remembers the last exported format. Loop preference and animated-image size and rate are remembered too. Effects start neutral on each new file.
 
 ### File-to-file workflow
 
 - Open or share an audio or video file from Android's Files app to send it directly to Converter. Shared web links still open Extractor.
-- For videos, the frames at the start and end markers appear above the timeline, so you can see where the cut lands. Tap a frame to fine-tune that marker.
+- Scroll inside **Trim** to compare the frames at the start and end markers. Tap a frame to fine-tune that marker.
 - To make a GIF or animated WebP, open a video, select a few seconds and choose **GIF** or **WebP** in the format menu. Pick the longest side and the frame rate; the result loops without sound. WebP files are usually smaller and more colourful, GIF plays almost everywhere.
-- Tap a trim boundary to refine it. Step the selection in tenths of a second and audition just the start or the end of the clip.
 - After an export, rename the file in Downloads, share it, or choose **Continue editing** to open the result as a new converter source. Excerpts include their selected time range in the suggested filename.
 - Long-press the app icon for shortcuts to paste a link or pick a local file.
 
 ### Naming, resetting and versions
 
-- Tap the pencil next to the title in Extractor or Converter to choose the file name before exporting. **Saves as** shows the resulting name; a custom name replaces the automatic time-range label. The extension is added when saving.
+- Tap the pencil next to the title in Extractor or under **File** in the editor to choose the file name before exporting. **Saves as** shows the resulting name; a custom name replaces the automatic time-range label. The extension is added when saving.
 - Tap ✕ in the link field (Extractor) or **Reset** next to the file (Converter) to start over. The snackbar offers **Undo**. A running export continues; use its own **Cancel** button to stop it.
 - The bottom of the page shows the app, yt-dlp and FFmpeg versions. Tap it to open the releases page.
 - Sites change often, and a newer yt-dlp usually follows within days. Tap **Update yt-dlp** below the versions to install the latest stable release from GitHub. It runs only when you tap it and is unavailable while an export is running.

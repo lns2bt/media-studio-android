@@ -430,11 +430,20 @@ private fun MediaScreen(context: Context, form: MediaForm, onEdit: (Uri) -> Unit
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val undo = remember(snackbar, scope) { Snackbars(snackbar, scope) }
+    val local: LocalConverterModel = androidx.lifecycle.viewmodel.compose.viewModel()
+    val editing = current == Destination.Converter && local.info != null && !local.minimized
+    // A previous file's reset must not cover the new editor or replace its edits.
+    LaunchedEffect(local.uri) {
+        if (local.uri != null) snackbar.currentSnackbarData?.takeIf {
+            it.visuals.message == CONVERTER_CLEARED
+        }?.dismiss()
+    }
     LaunchedEffect(form) { for (notice in form.notices) undo.show(notice) }
     CompositionLocalProvider(LocalSnackbars provides undo) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val rail = maxWidth >= 600.dp && maxHeight >= 480.dp
-        Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+        val rail = !editing && maxWidth >= 600.dp && maxHeight >= 480.dp
+        Column(Modifier.fillMaxSize().background(if (editing) Stage else MaterialTheme.colorScheme.surface)
+            .safeDrawingPadding().imePadding()) {
             Row(Modifier.weight(1f)) {
                 if (rail) NavigationRail(windowInsets = WindowInsets(0)) {
                     Spacer(Modifier.height(16.dp))
@@ -444,6 +453,12 @@ private fun MediaScreen(context: Context, form: MediaForm, onEdit: (Uri) -> Unit
                     }
                 }
                 holder.SaveableStateProvider(current.name) {
+                    if (editing) {
+                        key(local.uri) {
+                            EditorTheme { ConverterEditor(local, checkNotNull(local.info), running, onEdit) }
+                        }
+                        return@SaveableStateProvider
+                    }
                     val scroll = rememberScrollState()
                     LaunchedEffect(current, form.scrollToOpenedFile) {
                         if (current == Destination.Converter && form.scrollToOpenedFile) {
@@ -459,7 +474,7 @@ private fun MediaScreen(context: Context, form: MediaForm, onEdit: (Uri) -> Unit
                                 StudioLabel()
                                 Text(current.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
                                 Hint(if (current == Destination.Extractor) "Save media or text from a link."
-                                    else "Change the format of a file on your device.")
+                                    else "Trim, preview and convert local media.")
                             }
                             if (current == Destination.Extractor) Extractor(context, form) else LocalConverter()
                             if (!running) JobPanel(context, onEdit)
@@ -470,7 +485,7 @@ private fun MediaScreen(context: Context, form: MediaForm, onEdit: (Uri) -> Unit
             }
             SnackbarHost(snackbar)
             if (running) ActiveJob(context)
-            if (!rail) NavigationBar(windowInsets = WindowInsets(0)) {
+            if (!rail && !editing) NavigationBar(windowInsets = WindowInsets(0)) {
                 Destination.entries.forEach { item ->
                     NavigationBarItem(selected = item == current, onClick = { form.destination = item },
                         icon = { DestinationIcon(item) }, label = { Text(item.name) })
@@ -669,7 +684,7 @@ internal fun ChipRow(content: @Composable RowScope.() -> Unit) {
 }
 
 @Composable
-private fun JobPanel(context: Context, onEdit: (Uri) -> Unit) {
+internal fun JobPanel(context: Context, onEdit: (Uri) -> Unit) {
     val status by Jobs.state.collectAsStateWithLifecycle()
     StudioSection("Activity") {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

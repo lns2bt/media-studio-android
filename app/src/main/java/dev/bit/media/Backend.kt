@@ -411,6 +411,7 @@ class Backend(context: Context) {
         val title = tracks.format.optJSONObject("tags")?.optString("title")?.takeIf { it.isNotBlank() }
             ?: localName(task, uri)?.substringBeforeLast('.')?.takeIf { it.isNotBlank() } ?: "Media"
         val audio = tracks.audio
+        var frameRate = 0.0
         val details = buildList {
             add(android.text.format.Formatter.formatFileSize(app, input.length()))
             tracks.format.optLong("bit_rate").takeIf { it > 0 }?.let { add("${it / 1000} kb/s") }
@@ -419,12 +420,15 @@ class Backend(context: Context) {
                 val rate = it.optString("avg_frame_rate").split('/')
                 if (rate.size == 2) {
                     val fps = (rate[0].toDoubleOrNull() ?: 0.0) / (rate[1].toDoubleOrNull() ?: 0.0)
-                    if (fps.isFinite() && fps > 0) add("%.2f fps".format(fps))
+                    if (fps.isFinite() && fps > 0) {
+                        frameRate = fps
+                        add("%.2f fps".format(fps))
+                    }
                 }
             }
             audio?.let { add("${it.optString("codec_name")} · ${it.optInt("sample_rate")} Hz · ${it.optInt("channels")} ch") }
         }.joinToString("  •  ")
-        val info = LocalInfo(title, tracks.duration, tracks.video != null, audio != null, details)
+        val info = LocalInfo(title, tracks.duration, tracks.video != null, audio != null, details, frameRate)
         task.check()
         onInfo(info)
         if (audio == null) onWave(emptyList()) else try {

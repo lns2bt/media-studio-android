@@ -3,7 +3,7 @@ package dev.bit.media
 import android.net.Uri
 
 data class LocalInfo(val title: String, val durationMs: Long, val video: Boolean, val audio: Boolean,
-                     val details: String = "")
+                     val details: String = "", val fps: Double = 0.0)
 
 data class LocalJob(
     val uri: Uri,

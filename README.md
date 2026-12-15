@@ -17,7 +17,7 @@
 | <img src="docs/images/feature-extractor.svg" width="40" align="left" alt=""> **Extractor**<br>start with a link | <img src="docs/images/feature-converter.svg" width="40" align="left" alt=""> **Converter**<br>start with a file |
 | --- | --- |
 | Share a URL from another app. Read its duration, enter a time range, and choose video with sound, silent video, or audio only. | Open a file from Android's Files app. Hear the audio and trim on its waveform, even when the source is a video. |
-| Keep the original codecs or convert to MP4 or MP3. If a source cannot deliver a usable excerpt, opt into downloading it in full and trimming locally. | Refine either boundary in **0.1-second steps**. Audition the first or last two seconds to avoid clipping a word or including a breath. |
+| Keep the original codecs or convert to MP4 or MP3. If a source cannot deliver a usable excerpt, opt into downloading it in full and trimming locally. | Refine either boundary and audition the first or last two seconds to avoid clipping a word or including a breath. |
 
 <details open>
 <summary><strong>Inside the converter</strong></summary>
@@ -28,10 +28,14 @@
 
 1. In Files, **share a video to Media Studio**. The converter opens with its audio waveform.
 2. Drag the two boundaries and use the preview to check the cut.
-3. Check **Audio only** and choose **MP3**. The app remembers your last format for audio extraction.
-4. Tap **Export selection**. Rename or share the result, or choose **Continue editing**. The original file stays untouched.
+3. Choose **Audio only** and **MP3** under **Output**. The app remembers your last format for audio extraction.
+4. Tap **Export**. Rename or share the result, or choose **Continue editing**. The original file stays untouched.
 
 For video exports, choose **H.264 / MP4** or **VP9 / WebM**. **Keep original** avoids re-encoding; video cuts in this mode may start near a keyframe.
+
+### In development: 0.8
+
+The Converter shows a filmstrip and waveform together. Step through individual frames, jump between keyframes or enable **Snap** to line up a cut. Expand the preview and pinch to inspect details. Tap **?** for gestures or see the [guide](docs/GUIDE.md#moving-around-the-editor) for precise trimming, audio comparison and preview limits.
 
 ### New in 0.6
 

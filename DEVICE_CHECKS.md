@@ -66,6 +66,28 @@ Use a local video with sound, an audio-only file and a silent video. Include a r
 - Open a long uncached video with audio. While the waveform is building, edit the times, name and format, then tap Reset and Undo. After the scan resumes, check that all edits remain intact.
 - From a long moving video, export 0:03–0:05 as GIF and WebP at 10 fps. Verify a two-second loop with no audio. The GIF should finish without processing the remainder of the video.
 
+### 0.8 precision editing
+
+**Pixel 8a emulator, Android 16 (API 36), x86_64, 2026-12-15:** On an 18-second numbered H.264/AAC clip with sync samples every two seconds, Snap aligned the handles at 4 and 12 seconds. OUT showed frame 359 at 30 fps, including after a full-screen round trip and rotation. On a silent variable-rate H.264 clip switching from 30 to 10 fps at 3 seconds, stepping from frame 90 reached 91 at 3.100 seconds. Setting OUT there showed 90; stepping forward showed 91 again.
+
+- Compare the frame counter with burnt-in numbers. Step in both directions across a rate change, jump to keyframes and check that manual adjustments can override Snap.
+- Pinch the timeline, drag the overview and switch tracks. In full screen, pinch the picture, pan, reset zoom and swipe. Check that the selected range survives Back.
+- Play a WAV with 150% volume, compare A/B and check mute on a video. Confirm speed is collapsed under Extended options on first opening Effects.
+
+### 0.7 editor
+
+**Pixel 8a emulator, Android 16 (API 36), x86_64, 2026-12-15:** A numbered 30 fps
+H.264/AAC source trimmed from 4.055 to 9.055 seconds and re-encoded as MP4
+produced 150 frames in 5.000 seconds. The source monitor at IN and OUT showed
+122 and 271; the exported first and last pictures matched. This check is for
+constant frame rate with encoding, not keyframe-aligned stream copy.
+
+- Drag both edge handles inward from full range. Android Back must not dismiss the editor. Undo and redo should move one entire drag at a time.
+- Pinch with a moving midpoint, pan the zoomed waveform, scrub the playhead, then tap the zoom value to reset. Hold a handle to zoom into it. Double-tap a handle and enter decimal seconds.
+- Hold inside a five-second selection, slide to the left and right limits and verify the duration stays fixed. Two-finger tap undoes the slide. Hold a nudge button, release, and undo the whole repeat.
+- Try audio, video with sound and silent video. Rotate during playback. Verify the edits survive, audio stops in the background, and Back → Resume editing restores the edit.
+- Leave the initial notification explanation open through a short export. Verify the result sheet appears after dismissing the prompt and the file can be opened or shared.
+
 ### 0.6 checks
 
 | Workflow | Check |

@@ -14,8 +14,8 @@ android {
         applicationId = "dev.bit.media"
         minSdk = 29
         targetSdk = 36
-        versionCode = 11
-        versionName = "0.6"
+        versionCode = 13
+        versionName = "0.8"
         ndk { abiFilters += providers.gradleProperty("mediaAbi").getOrElse("arm64-v8a") }
     }
 
@@ -41,6 +41,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.activity:activity-compose:1.11.0")
+    implementation("androidx.media3:media3-exoplayer:1.9.4")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4")

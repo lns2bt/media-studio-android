@@ -1,5 +1,25 @@
 # Releases
 
+## v0.8 — Precision editing
+
+Android version code 13. Android 10 or later.
+
+- Switch between filmstrip, waveform and both. Pinch to zoom and drag the overview to move through a recording.
+- Step one frame at a time, tap the video timecode for the frame number and use detected keyframes for navigation or optional snapping. IN and OUT previews use indexed timestamps when available.
+- Scrub with Media3's scrubbing mode. Open the full-screen monitor to swipe through video or pinch and pan the picture.
+- Compare original and edited playback for volume and mute. Playback speed is under **Effects → Extended options**.
+- Use a consistent dark editor with mint IN and amber OUT markers.
+
+## v0.7 — Converter timeline and source monitor
+
+Android version code 12. Android 10 or later.
+
+- Play local video with sound or edit audio on a larger waveform. The preview plays the source; processing settings apply when exporting.
+- Pinch to zoom, pan, scrub, set IN and OUT at the playhead or hold and slide the entire selection. Tap **?** for the gesture guide.
+- Hold a marker for a closer view, double-tap it for a precise time, or nudge by 100, 10 or 1 ms. The OUT preview estimates the last included frame from the source frame rate.
+- Undo and redo edits, including complete drags. Switch between Trim, Output, Effects and File without losing sight of the timeline. Landscape places the monitor and tools side by side.
+- The export bar shows output duration, track mode and whether the file will be copied or encoded. Back returns to Converter with an option to resume the edit.
+
 ## v0.6 — Web images, text and advanced editing
 
 Android version code 11. The Android 10 minimum and ARM64 build are unchanged.
