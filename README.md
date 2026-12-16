@@ -12,7 +12,7 @@
 ![Android 10 or newer](https://img.shields.io/badge/Android-10%2B-186B59)
 [![GPL v3](https://img.shields.io/badge/license-GPLv3-405F89)](LICENSE)
 
-**[Download the ARM64 APK](https://github.com/lns2bt/media-studio-android/releases/download/v0.8/media-studio-v0.8-arm64-debug.apk)** · [User guide](docs/GUIDE.md) · [Release notes](CHANGELOG.md)
+**[Download the ARM64 APK](https://github.com/lns2bt/media-studio-android/releases/download/v0.9/media-studio-v0.9-arm64-debug.apk)** · [User guide](docs/GUIDE.md) · [Release notes](CHANGELOG.md)
 
 | <img src="docs/images/feature-extractor.svg" width="40" align="left" alt=""> **Extractor**<br>start with a link | <img src="docs/images/feature-converter.svg" width="40" align="left" alt=""> **Converter**<br>start with a file |
 | --- | --- |
@@ -28,10 +28,14 @@
 
 1. In Files, **share a video to Media Studio**. The converter opens with its audio waveform.
 2. Drag the two boundaries and use the preview to check the cut.
-3. Choose **Audio only** and **MP3** under **Output**. The app remembers your last format for audio extraction.
+3. Choose **Audio only** under **Output**, then select **MP3** in the audio settings. The app remembers your last format for audio extraction.
 4. Tap **Export**. Rename or share the result, or choose **Continue editing**. The original file stays untouched.
 
-For video exports, choose **H.264 / MP4** or **VP9 / WebM**. **Keep original** avoids re-encoding; video cuts in this mode may start near a keyframe.
+For video exports, choose **H.264** or **VP9** to re-encode. Copying the original video avoids quality loss but cuts may start near a keyframe.
+
+### New in 0.9
+
+The [Smart Converter](docs/GUIDE.md#smart-output) decides separately whether to copy or encode each track. Change the volume without re-encoding video, switch containers, set a target size or inspect the FFmpeg commands before export. Save presets and resume the last audio/video edit after restarting.
 
 ### New in 0.8
 
@@ -43,7 +47,7 @@ Choose **Images & text** to extract photos or text from an HTTPS page. The edito
 
 ### Install or build
 
-The [latest release](https://github.com/lns2bt/media-studio-android/releases/latest) is a **debug-signed** APK for ARM64 devices running Android 10 or later. Development and device testing have focused on the Pixel 8a. Download the APK and open it on your phone, or install via `adb install -r media-studio-v0.8-arm64-debug.apk`.
+The [latest release](https://github.com/lns2bt/media-studio-android/releases/latest) is a **debug-signed** APK for ARM64 devices running Android 10 or later. Development and device testing have focused on the Pixel 8a. Download the APK and open it on your phone, or install via `adb install -r media-studio-v0.9-arm64-debug.apk`.
 
 To build from source, use JDK 17 or 21 and Android SDK 36:
 

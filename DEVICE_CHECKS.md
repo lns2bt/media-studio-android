@@ -66,6 +66,22 @@ Use a local video with sound, an audio-only file and a silent video. Include a r
 - Open a long uncached video with audio. While the waveform is building, edit the times, name and format, then tap Reset and Undo. After the scan resumes, check that all edits remain intact.
 - From a long moving video, export 0:03–0:05 as GIF and WebP at 10 fps. Verify a two-second loop with no audio. The GIF should finish without processing the remainder of the video.
 
+### 0.9 Smart Converter
+
+**Pixel 8a emulator, Android 16 (API 36), x86_64:** Results from files exported through the editor, inspected with FFprobe and FFmpeg.
+
+| Workflow | Result |
+| --- | --- |
+| Volume only | 18 s H.264/AAC MP4, volume 50%: video payload SHA-256 unchanged. AAC stayed mono at 48 kHz. Mean volume changed from −26.1 to −32.1 dB. |
+| Target size | Same file, 10 MB two-pass video target: 9,831,708 bytes. Both streams were 18.000 s; AAC payload SHA-256 unchanged. |
+| Remux and keyframe trim | 4–16 s from a 30 fps H.264/AAC MP4 with reordered frames, exported to MKV. FFprobe reported 12.000 s and 360 pictures. All 360 video and 563 audio packet hashes matched contiguous sequences from the source. |
+| Draft | After a force-stop, reopening the shared URI restored the 4–12 s range, cursor at 8.351 s, Snap and size target. Located the file through Android's document picker, force-stopped again and resumed directly from the saved edit. |
+| Preset | Applied the saved 10 MB preset to a second video: its own 4–16 s selection remained intact. The planned video rate changed to 6474 kb/s for this clip. Undo restored stream copy. |
+
+- Test a source with additional streams. Check the omission count before remuxing and that an unchanged file copy retains everything.
+- Set Copy only and add a conflicting effect. Verify export is blocked until the conflict is resolved. Try a target too small for the audio and a multichannel MP3 without downmixing.
+- On a physical ARM64 device, check two-pass cancellation, very short selections, variable-rate media and providers that refuse persistent access.
+
 ### 0.8 precision editing
 
 **Pixel 8a emulator, Android 16 (API 36), x86_64, 2026-12-15:** On an 18-second numbered H.264/AAC clip with sync samples every two seconds, Snap aligned the handles at 4 and 12 seconds. OUT showed frame 359 at 30 fps, including after a full-screen round trip and rotation. On a silent variable-rate H.264 clip switching from 30 to 10 fps at 3 seconds, stepping from frame 90 reached 91 at 3.100 seconds. Setting OUT there showed 90; stepping forward showed 91 again.

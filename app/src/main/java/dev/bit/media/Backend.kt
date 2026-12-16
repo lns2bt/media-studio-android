@@ -358,13 +358,13 @@ class Backend(context: Context) {
     }
 
     private data class Tracks(
-        val format: JSONObject, val video: JSONObject?, val audio: JSONObject?, val duration: Long,
+        val format: JSONObject, val video: JSONObject?, val audio: JSONObject?, val duration: Long, val count: Int,
     )
 
     private fun localTracks(task: Task, dir: File, input: File): Tracks {
         val json = StringBuilder()
         command(task, dir, listOf(File(bin, "libffprobe.so").path, "-v", "error") + LOCAL_INPUT +
-            listOf("-show_entries", "format=format_name,duration,bit_rate:format_tags=title,major_brand:stream=index,codec_type,codec_name,duration,sample_rate,width,height,avg_frame_rate,channels:stream_disposition=attached_pic",
+            listOf("-show_entries", "format=format_name,duration,bit_rate:format_tags=title,major_brand:stream=index,codec_type,codec_name,duration,bit_rate,sample_rate,width,height,avg_frame_rate,channels:stream_disposition=attached_pic",
                 "-of", "json", input.path)) { json.appendLine(it) }
         val data = JSONObject(json.toString())
         val format = data.getJSONObject("format")
@@ -377,8 +377,15 @@ class Backend(context: Context) {
         val duration = (listOf(format, video, audio).filterNotNull().firstNotNullOfOrNull {
             it.optDouble("duration").takeIf { d -> d.isFinite() && d > 0 }
         } ?: throw IOException("Cannot determine the media duration."))
-        return Tracks(format, video, audio, (duration * 1000).roundToLong().coerceAtLeast(1))
+        return Tracks(format, video, audio, (duration * 1000).roundToLong().coerceAtLeast(1), all.size)
     }
+
+    private fun Tracks.source(name: String?, bytes: Long) = SourceTracks(
+        originalExtension(this, name).orEmpty(), bytes,
+        video?.getInt("index") ?: -1, video?.optString("codec_name").orEmpty(), video?.optLong("bit_rate") ?: 0,
+        video?.optInt("width") ?: 0, video?.optInt("height") ?: 0,
+        audio?.getInt("index") ?: -1, audio?.optString("codec_name").orEmpty(), audio?.optLong("bit_rate") ?: 0,
+        audio?.optInt("sample_rate") ?: 0, audio?.optInt("channels") ?: 0, count)
 
     private fun localName(task: Task, uri: Uri): String? =
         if (uri.scheme == "content") app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME),
@@ -408,8 +415,9 @@ class Backend(context: Context) {
         val input = localSource(task, dir, uri, onProgress)
         onProgress("Checking media tracks", null)
         val tracks = localTracks(task, dir, input)
+        val name = localName(task, uri)
         val title = tracks.format.optJSONObject("tags")?.optString("title")?.takeIf { it.isNotBlank() }
-            ?: localName(task, uri)?.substringBeforeLast('.')?.takeIf { it.isNotBlank() } ?: "Media"
+            ?: name?.substringBeforeLast('.')?.takeIf { it.isNotBlank() } ?: "Media"
         val audio = tracks.audio
         var frameRate = 0.0
         val details = buildList {
@@ -428,7 +436,8 @@ class Backend(context: Context) {
             }
             audio?.let { add("${it.optString("codec_name")} · ${it.optInt("sample_rate")} Hz · ${it.optInt("channels")} ch") }
         }.joinToString("  •  ")
-        val info = LocalInfo(title, tracks.duration, tracks.video != null, audio != null, details, frameRate)
+        val info = LocalInfo(title, tracks.duration, tracks.video != null, audio != null, details, frameRate,
+            tracks.source(name, input.length()))
         task.check()
         onInfo(info)
         if (audio == null) onWave(emptyList()) else try {
@@ -538,97 +547,31 @@ class Backend(context: Context) {
         progress("Reading source", null)
         val input = localSource(task, dir, job.uri, progress)
         progress("Checking media tracks", null)
-        val edits = job.edits
         val tracks = localTracks(task, dir, input)
-        require(job.endMs <= tracks.duration) { "The media duration changed. Select the file again." }
-        val format = job.format
-        val video = when (format) {
-            LocalFormat.H264, LocalFormat.VP9, LocalFormat.GIF, LocalFormat.WEBP -> requireNotNull(tracks.video?.takeUnless { job.audioOnly }) {
-                "Select a video track for this format."
+        require(tracks.duration == job.info.durationMs &&
+            tracks.source(localName(task, job.uri), input.length()) == job.info.tracks) {
+            "The media changed. Select the file again."
+        }
+        val plan = ExportPlan(job.info, job.startMs, job.endMs, job.format, job.audioOnly, job.edits, job.motion, job.aligned)
+        val commands = plan.commands()
+        val out = if (plan.direct) input else File(dir, "result.${plan.extension}")
+        commands.forEachIndexed { index, args ->
+            val stage = when {
+                plan.twoPass -> if (index == 0) "Analysing video · 1/2" else "Encoding video · 2/2"
+                plan.videoEncode && plan.audioEncode -> "Encoding video and audio"
+                plan.videoEncode -> "Encoding video"
+                plan.audioEncode -> "Encoding audio"
+                else -> "Copying tracks"
             }
-            LocalFormat.ORIGINAL -> tracks.video?.takeUnless { job.audioOnly }
-            else -> null
-        }
-        // Animated images have no sound.
-        val audio = tracks.audio?.takeUnless { format.animated || edits.mute }
-        require(video != null || audio != null) { "No audio track was found." }
-        val ac = audio?.optString("codec_name")
-        val clipped = job.startMs != 0L || job.endMs != tracks.duration
-        val sourceExt = if (format == LocalFormat.ORIGINAL) originalExtension(tracks, localName(task, job.uri)) else null
-        val keepContainer = video != null || tracks.video == null
-        if (!clipped && !edits.mute && keepContainer && sourceExt != null) {
-            return@work publish(task, input, ExportName.base(job.info.title, job.name, ""), video == null, progress, sourceExt)
-        }
-        val ext = when (format) {
-            LocalFormat.ORIGINAL -> when {
-                keepContainer && sourceExt != null && sourceExt != "ape" -> sourceExt
-                video == null -> when (ac) {
-                    "aac", "alac" -> "m4a"
-                    "mp3", "flac", "opus", "ac3", "eac3" -> ac
-                    "vorbis" -> "ogg"
-                    else -> "mka"
+            progress(stage, null)
+            command(task, dir, listOf(File(bin, "libffmpeg.so").path) + args) {
+                if (it.startsWith("out_time_us=")) it.substringAfter('=').toLongOrNull()?.let { us ->
+                    progress(stage, (us / 10.0 / plan.duration).toInt().coerceIn(0, 99))
                 }
-                else -> "mkv"
-            }
-            LocalFormat.MP3 -> "mp3"
-            LocalFormat.AAC -> "m4a"
-            LocalFormat.OPUS -> "opus"
-            LocalFormat.FLAC -> "flac"
-            LocalFormat.H264 -> "mp4"
-            LocalFormat.VP9 -> "webm"
-            LocalFormat.GIF, LocalFormat.WEBP -> AnimatedImage.extension(format)
-        }
-        val stage = if (format == LocalFormat.ORIGINAL) if (clipped) "Trimming original tracks" else "Copying tracks"
-            else "Encoding ${format.name}"
-        progress(stage, null)
-        val out = File(dir, "result.$ext")
-        val args = mutableListOf(File(bin, "libffmpeg.so").path, "-nostdin", "-v", "error")
-        if (job.startMs > 0) args += listOf("-ss", "${job.startMs}ms")
-        args += LOCAL_INPUT + listOf("-i", input.path)
-        val length = job.endMs - job.startMs
-        val outputLength = edits.outputMs(length)
-        if (clipped || edits.speed != 1.0) args += listOf("-t", "${outputLength}ms")
-        if (video != null) {
-            args += listOf("-map", "0:${video.getInt("index")}")
-            args += when (format) {
-                LocalFormat.H264 -> listOf("-c:v", "libx264", "-preset", "veryfast", "-crf", edits.crf.toString(),
-                    "-vf", edits.videoFilter(length), "-pix_fmt", "yuv420p")
-                LocalFormat.VP9 -> listOf("-c:v", "libvpx-vp9", "-row-mt", "1", "-cpu-used", "5",
-                    "-crf", edits.crf.toString(), "-b:v", "0", "-vf", edits.videoFilter(length), "-pix_fmt", "yuv420p")
-                LocalFormat.GIF, LocalFormat.WEBP -> AnimatedImage.outputArgs(format, job.motion,
-                    length.takeIf { job.endMs < tracks.duration })
-                else -> listOf("-c:v", "copy")
-            }
-        }
-        if (audio != null) {
-            args += listOf("-map", "0:${audio.getInt("index")}")
-            if (edits.speed != 1.0 || edits.filtersAudio) args += listOf("-af", edits.audioFilter(length))
-            val rate = edits.bitrate.takeIf { it > 0 }?.let { "${it}k" }
-            args += when (format) {
-                LocalFormat.ORIGINAL -> listOf("-c:a", "copy")
-                LocalFormat.MP3 -> listOf("-c:a", "libmp3lame", "-ac", "2") +
-                    (if (rate == null) listOf("-q:a", "2") else listOf("-b:a", rate))
-                LocalFormat.AAC, LocalFormat.H264 -> listOf("-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", rate ?: "192k")
-                LocalFormat.OPUS, LocalFormat.VP9 -> listOf("-c:a", "libopus", "-ac", "2", "-ar", "48000", "-b:a", rate ?: "128k")
-                LocalFormat.FLAC -> listOf("-c:a", "flac")
-                LocalFormat.GIF, LocalFormat.WEBP -> error("Animated images have no audio")
-            }
-        }
-        args += listOf("-map_chapters", "-1")
-        if (format == LocalFormat.ORIGINAL) when (ext) {
-            "m4v" -> args += listOf("-f", "mp4")
-            "aif", "aifc" -> args += listOf("-f", "aiff")
-            "mts", "m2ts" -> args += listOf("-f", "mpegts", "-mpegts_m2ts_mode", "1")
-        }
-        if (ext in setOf("mp4", "m4a", "mov")) args += listOf("-movflags", "+faststart")
-        args += listOf("-progress", "pipe:1", "-nostats", out.path)
-        command(task, dir, args) {
-            if (it.startsWith("out_time_us=")) it.substringAfter('=').toLongOrNull()?.let { us ->
-                progress(stage, (us / 10.0 / outputLength).toInt().coerceIn(0, 99))
             }
         }
         publish(task, out, ExportName.base(job.info.title, job.name,
-            if (clipped) clipLabel(job.startMs, job.endMs) else ""), video == null, progress)
+            if (plan.clipped) clipLabel(job.startMs, job.endMs) else ""), plan.video == null, progress, plan.extension)
     }
 
     private fun process(task: Task, dir: File, input: File, job: JobSpec, progress: (String, Int?) -> Unit): File {
@@ -762,9 +705,6 @@ class Backend(context: Context) {
     }
 
     private companion object {
-        // Only self-contained media: a picked playlist must not fetch other files or URLs.
-        val LOCAL_INPUT = listOf("-protocol_whitelist", "file", "-format_whitelist",
-            "mov,matroska,webm,mp3,aac,ogg,flac,wav,aiff,avi,asf,mpeg,mpegts,flv,amr,ac3,eac3,ape,wv,caf,3g2,3gp,m4a,mj2,mp4")
         val STREAM_ID = Regex("[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99}")
         val storageLock = Any()
         /** Readers run yt-dlp or FFmpeg; the writer replaces yt-dlp. */

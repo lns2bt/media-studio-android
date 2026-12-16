@@ -10,7 +10,7 @@ class ConverterOutputTest {
         assertEquals(LocalFormat.ORIGINAL, video.default)
         assertEquals(LocalFormat.MP3, extracted.default)
         assertTrue(extracted.formats.contains(extracted.default))
-        assertEquals(setOf(LocalFormat.ORIGINAL), extracted.formats.intersect(video.formats.toSet()))
+        assertEquals(setOf(LocalFormat.ORIGINAL, LocalFormat.COPY), extracted.formats.intersect(video.formats.toSet()))
     }
 
     @Test fun openingAudioPreservesOriginalAndOffersAudioConversions() {

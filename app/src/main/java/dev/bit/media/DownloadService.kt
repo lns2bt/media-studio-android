@@ -47,15 +47,14 @@ class DownloadService : Service() {
                 data = job.uri
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 putExtra("title", job.info.title)
-                putExtra("durationMs", job.info.durationMs)
-                putExtra("video", job.info.video)
-                putExtra("audio", job.info.audio)
+                putExtra("localInfo", job.info)
                 putExtra("audioOnly", job.audioOnly)
                 putExtra("format", job.format.name)
                 putExtra("startMs", job.startMs)
                 putExtra("endMs", job.endMs)
                 putExtra("name", job.name)
                 putExtra("edits", job.edits)
+                putExtra("aligned", job.aligned)
                 putExtra("motionSize", job.motion.size)
                 putExtra("motionFps", job.motion.fps)
             })
@@ -138,12 +137,12 @@ class DownloadService : Service() {
         val asset = intent.getSerializableExtra("asset") as? AssetSpec
         @Suppress("DEPRECATION")
         val local = intent.data?.takeIf { asset == null }?.let { uri ->
-            LocalJob(uri, LocalInfo(title, intent.getLongExtra("durationMs", 0),
-                intent.getBooleanExtra("video", false), intent.getBooleanExtra("audio", false)),
+            LocalJob(uri, requireNotNull(intent.getSerializableExtra("localInfo") as? LocalInfo),
                 intent.getLongExtra("startMs", 0), intent.getLongExtra("endMs", 0),
                 LocalFormat.valueOf(requireNotNull(intent.getStringExtra("format"))), intent.getBooleanExtra("audioOnly", false),
                 intent.getStringExtra("name"), Motion(intent.getIntExtra("motionSize", Motion().size),
-                    intent.getIntExtra("motionFps", Motion().fps)), intent.getSerializableExtra("edits") as? Edits ?: Edits())
+                    intent.getIntExtra("motionFps", Motion().fps)), intent.getSerializableExtra("edits") as? Edits ?: Edits(),
+                intent.getBooleanExtra("aligned", false))
         }
         val job = intent.getStringExtra("url")?.let { url -> JobSpec(url, Info(title, intent.getIntExtra("duration", -1).takeIf { it >= 0 },
             intent.getBooleanExtra("video", false), intent.getBooleanExtra("audio", false)),

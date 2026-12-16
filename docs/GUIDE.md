@@ -30,7 +30,7 @@ HTML and plain-text scans are limited to 3 MiB. This mode reads the initial docu
 
 1. Open **Converter** and choose a local audio or video document using Android's file picker.
 2. The editor opens when the source has been inspected. Tap **Play** to watch or listen. Drag **IN** and **OUT**, or tap their time fields to enter exact times.
-3. Under **Output**, keep the original codec or choose a target. For a video with sound, select **Audio only** to switch to audio formats. MP3 is the initial default. Select **Keep original codec** to extract the audio without transcoding.
+3. Under **Output**, tap **Video** or **Audio** to change that track. For a video with sound, select **Audio only** to remove video. MP3 is the initial extraction default. Choose **Audio → Codec → Copy only** to extract the original audio.
 4. Check the duration and track summary at the bottom, then tap **Export**. The original document is never overwritten. Both destinations share the active export and its cancellation control.
 
 ### Moving around the editor
@@ -45,20 +45,36 @@ HTML and plain-text scans are limited to 3 MiB. This mode reads the initial docu
 - Tap the title or **File** for details, naming and the last result. Back returns to the file screen. Choose **Resume editing** to return to the current session, **Change file** for a new source or **Reset** to clear it.
 - Android indexes video timestamps in the background. OUT is exclusive: its preview shows the last included frame, whereas **Set OUT** excludes the frame at the chosen timestamp. The editor works in milliseconds. If the index is unavailable or too large, frame navigation uses the average rate when known, which can drift on variable-rate video. Keyframe controls require detected sync samples. Stream copy may cut differently from the preview; re-encode for precise cuts. Unsupported Android playback formats can still be exported if FFmpeg can read them.
 
-### Quick actions and advanced output
+### Quick actions and effects
 
 - Tap **Full length** to reset just the markers. The duration buttons extend from the current start, stopping at the end of the source. Local times accept decimal points and commas.
 - The loop button repeats the selected source. **Save frame…** exports the closest frame at the start or shortly before the end as JPEG or PNG.
-- Choose **Effects → Mute video** to remove audio. Use **Keep original codec** for stream copy. Re-encoding enables precise cuts and effects.
-- Under **Effects**, tap a preset or **Edit** beside a parameter for a number. Volume, fades in output milliseconds, audio bitrate, maximum video height and codec quality (CRF) depend on the selected tracks and codec. A lower CRF generally yields a larger, higher quality file. Filters that need encoding automatically select H.264 or MP3 in copy mode.
+- Choose **Effects → Mute video** to remove audio. Under **Effects**, tap a volume or fade preset, or **Edit** to enter a number. Fades use output milliseconds.
 - After changing volume or mute, tap **B Edited** to hear **A Original** and tap again to return. This only changes monitoring. **Effects → Extended options** contains speed (25–400%), which also participates in A/B playback. Fades, resizing and encoding apply on export.
 - Each track mode remembers the last exported format. Loop preference and animated-image size and rate are remembered too. Effects start neutral on each new file.
+
+### Smart output
+
+<img src="images/output.png" width="300" alt="Output showing a copied H.264 video stream and modified AAC audio stream">
+
+- **Auto · prefer copy** keeps an unchanged stream when its codec fits the destination. For example, set both codecs to Auto and change only **Effects → Volume**: **V Copy** keeps the video, while **A Encode** processes the audio. **Copy only** blocks export if a setting or container requires encoding. Choose Auto to resolve the conflict or undo the change. Choosing an encoder explicitly forces encoding, even for the same codec.
+- Choose **Container** for a video output: Auto, MP4, MKV, WebM or MOV. Auto can choose another container to avoid encoding. For example, selecting MKV for an H.264/AAC MP4 can copy both tracks. **Audio only** switches to audio file formats and resets track settings and effects; Undo restores them.
+- Under **Video**, choose constant quality (lower CRF generally means better quality and larger files), average bitrate in kb/s or target size. Set encoder effort, a height limit or a fixed frame rate. **Original** leaves the frame rate unchanged. Height limits never enlarge a smaller source.
+- Under **Audio**, select the original channel count, mono or stereo. Auto prefers the source sample rate and uses a supported rate if necessary. MP3 supports mono or stereo. Opus uses a 48 kHz playback clock. **PCM · 16-bit** gives WAV for audio-only output. **Remove audio** and **Mute video** control the same setting.
+- **Video → Quality → Target size** accepts decimal MB (1 MB = 1,000,000 bytes). The encoder reserves 2% for overhead, subtracts the audio budget and runs two video passes. **Audio → Rate control → Target size** is available for lossy audio-only exports. MP3 rounds down to a supported bitrate. Invalid budgets block export. Sizes are estimates, not hard limits: short selections, variable bitrates, very simple images and unknown source rates can affect accuracy. Constant-quality estimates use the source bitrate as a rough reference.
+- **Details · FFmpeg** explains the decisions and shows the commands, including both passes where applicable. Long-press to copy. `input` and `result.ext` refer to temporary local files. A full, unchanged file copy preserves all original streams and metadata. Other exports map the first selected video and/or audio stream only, omitting additional streams and chapters.
+
+### Presets and saved edits
+
+- **Output → Presets** saves track mode, codec choices, quality, effects and animation settings under a name. Tap a preset to apply it without changing the source, selection or filename. Applying a preset is one undo step. Saving under the same name replaces it.
+- The last audio/video edit is saved on the device, including trim bounds, output name, effects, output settings, playhead and Snap. After a restart, open **Converter → Resume saved edit**. If the original app granted only temporary access, use **Locate source** to select the same file. The editor checks title, size and duration before applying the draft.
+- Opening another audio/video file replaces the saved edit. **Reset** clears the current edit; **Discard edit** removes a saved draft. Undo history is session-only. Presets survive both actions.
 
 ### File-to-file workflow
 
 - Open or share an audio or video file from Android's Files app to send it directly to Converter. Shared web links still open Extractor.
 - Scroll inside **Trim** to compare the frames at the start and end markers. Tap a frame to fine-tune that marker.
-- To make a GIF or animated WebP, open a video, select a few seconds and choose **GIF** or **WebP** in the format menu. Pick the longest side and the frame rate; the result loops without sound. WebP files are usually smaller and more colourful, GIF plays almost everywhere.
+- To make a GIF or animated WebP, open a video, select a few seconds and choose **GIF** or **WebP** under **Output → Video → Codec**. Pick the longest side and the frame rate; the result loops without sound. WebP files are usually smaller and more colourful, GIF plays almost everywhere.
 - After an export, rename the file in Downloads, share it, or choose **Continue editing** to open the result as a new converter source. Excerpts include their selected time range in the suggested filename.
 - Long-press the app icon for shortcuts to paste a link or pick a local file.
 

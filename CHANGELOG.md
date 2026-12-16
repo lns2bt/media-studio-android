@@ -1,5 +1,18 @@
 # Releases
 
+## v0.9 — Smart Converter
+
+Android version code 14. Android 10 or later.
+
+**Download** the debug-signed ARM64 APK below. SHA256SUMS contains its checksum.
+
+- Set video and audio codecs independently. **Auto** copies compatible, unchanged streams; **Copy only** blocks conflicting edits. Changing volume no longer forces a video encode or a stereo mix.
+- Choose MP4, MKV, WebM or MOV for video. Change containers without transcoding compatible streams. The export bar shows which tracks will be copied, encoded or removed.
+- Set video quality, average bitrate, maximum height, frame rate and encoder effort. Adjust audio bitrate, sample rate or channels, or export 16-bit PCM WAV.
+- Preview estimated sizes and set an approximate target in MB. Video targets use two passes and budget for audio and container overhead.
+- Review stream choices and the generated commands in **Output → Details · FFmpeg**. Save named presets and resume the last saved audio/video edit after reopening the app.
+- Improve stream-copy trims at detected keyframes by excluding reordered pictures from the following group and dropping complete audio packets before the selection.
+
 ## v0.8 — Precision editing
 
 Android version code 13. Android 10 or later.

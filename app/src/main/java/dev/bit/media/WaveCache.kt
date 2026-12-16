@@ -24,14 +24,16 @@ internal object WaveCache {
         }
     }.getOrNull()
 
-    private fun folder(context: Context) = File(context.cacheDir, "waveforms-v3")
+    private fun folder(context: Context) = File(context.cacheDir, "waveforms-v4")
 
     @Synchronized fun get(context: Context, key: String): Entry? {
         val file = File(folder(context), key)
         return runCatching {
             DataInputStream(file.inputStream().buffered()).use { input ->
                 val info = LocalInfo(input.readUTF(), input.readLong(), input.readBoolean(), input.readBoolean(),
-                    input.readUTF(), input.readDouble())
+                    input.readUTF(), input.readDouble(), SourceTracks(input.readUTF(), input.readLong(),
+                        input.readInt(), input.readUTF(), input.readLong(), input.readInt(), input.readInt(),
+                        input.readInt(), input.readUTF(), input.readLong(), input.readInt(), input.readInt(), input.readInt()))
                 require(info.durationMs > 0 && (info.audio || info.video))
                 val count = input.readInt()
                 require(count == if (info.audio) BINS else 0)
@@ -47,8 +49,15 @@ internal object WaveCache {
             try {
                 DataOutputStream(part.outputStream().buffered()).use { out ->
                     with(entry.info) {
-                    out.writeUTF(title); out.writeLong(durationMs); out.writeBoolean(video); out.writeBoolean(audio); out.writeUTF(details)
-                    out.writeDouble(fps)
+                        out.writeUTF(title); out.writeLong(durationMs); out.writeBoolean(video); out.writeBoolean(audio)
+                        out.writeUTF(details); out.writeDouble(fps)
+                        with(tracks) {
+                            out.writeUTF(extension); out.writeLong(bytes)
+                            out.writeInt(videoIndex); out.writeUTF(videoCodec); out.writeLong(videoBps)
+                            out.writeInt(width); out.writeInt(height)
+                            out.writeInt(audioIndex); out.writeUTF(audioCodec); out.writeLong(audioBps)
+                            out.writeInt(sampleRate); out.writeInt(channels); out.writeInt(streamCount)
+                        }
                     }
                     out.writeInt(entry.peaks.size)
                     entry.peaks.forEach(out::writeFloat)

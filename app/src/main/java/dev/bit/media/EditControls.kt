@@ -86,30 +86,18 @@ internal fun EditControls(model: LocalConverterModel, info: LocalInfo) {
             label = { Text(if (edits.mute) "Muted" else "Mute video") })
     }
     val length = edits.outputMs(model.end - model.start)
-    if (edits.needsEncoder || edits.crf != model.defaultCrf) {
+    if (edits.filtersAudio) {
         Hint("Output ≈ ${LocalTime.format(length)}" +
             (if (edits.speed != 1.0) " · ${edits.speed}×" else "") +
-            (if (edits.height > 0) " · ≤ ${edits.height}p" else "") +
             (if (info.audio && !edits.mute) " · ${edits.volume}% · fades ${edits.fadeIn}/${edits.fadeOut} ms" else ""))
     }
     if (info.audio) Hint("Use A / B to compare audio. Fades apply on export.")
-    if (model.format == LocalFormat.ORIGINAL)
-        Hint("Effects switch from stream copy to ${if (video) "H.264" else "MP3"}." +
-            if (video && info.audio) " Mute works without encoding." else "")
+    Hint("Output shows which tracks need encoding. Auto copies unaffected tracks.")
     if (info.audio && !edits.mute) {
         NumberOption("Volume", edits.volume, listOf(50, 100, 125, 150), 0..300, "%") {
             model.applyEdits(edits.copy(volume = it))
         }
         if (edits.volume > 100) Hint("Boosting may cause clipping.")
-    }
-    if (video) {
-        NumberOption("Max. height", edits.height, listOf(0, 480, 720, 1080), 0..4320, "p", "Original") {
-            model.applyEdits(edits.copy(height = it))
-        }
-        if (model.format != LocalFormat.ORIGINAL) {
-            NumberOption("CRF · lower is better", edits.crf, listOf(18, 21, 28, 33),
-                1..if (model.format == LocalFormat.VP9) 63 else 51, "") { model.applyEdits(edits.copy(crf = it)) }
-        }
     }
     if (info.audio && !edits.mute) {
         for (intro in listOf(true, false)) {
@@ -119,11 +107,6 @@ internal fun EditControls(model: LocalConverterModel, info: LocalInfo) {
             }
         }
         if (edits.fadeIn + edits.fadeOut > length) Hint("Fades overlap or exceed the output duration.")
-        if (model.format != LocalFormat.FLAC) {
-            NumberOption("Audio bitrate", edits.bitrate, listOf(0, 128, 192, 256, 320), 0..320, " kb/s", "Auto") {
-                model.applyEdits(edits.copy(bitrate = if (it == 0) 0 else it.coerceAtLeast(32)))
-            }
-        }
     }
     var extended by rememberSaveable { mutableStateOf(false) }
     TextButton({ extended = !extended }) {
@@ -135,5 +118,7 @@ internal fun EditControls(model: LocalConverterModel, info: LocalInfo) {
             model.applyEdits(edits.copy(speed = it / 100.0))
         }
     }
-    OutlinedButton({ model.applyEdits(Edits(crf = model.defaultCrf)) }) { Text("Reset effects") }
+    OutlinedButton({ model.applyEdits(edits.copy(mute = false, volume = 100, fadeIn = 0, fadeOut = 0, speed = 1.0)) }) {
+        Text("Reset effects")
+    }
 }

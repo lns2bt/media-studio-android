@@ -6,7 +6,8 @@ internal class ConverterOutput(videoSource: Boolean, audioOnly: Boolean) {
     val default = if (extracting) LocalFormat.MP3 else LocalFormat.ORIGINAL
     val formats = buildList {
         add(LocalFormat.ORIGINAL)
-        if (audioOnly || !videoSource) addAll(listOf(LocalFormat.MP3, LocalFormat.AAC, LocalFormat.OPUS, LocalFormat.FLAC))
+        add(LocalFormat.COPY)
+        if (audioOnly || !videoSource) addAll(listOf(LocalFormat.MP3, LocalFormat.AAC, LocalFormat.OPUS, LocalFormat.FLAC, LocalFormat.WAV))
         else addAll(listOf(LocalFormat.H264, LocalFormat.VP9, LocalFormat.GIF, LocalFormat.WEBP))
     }
 }

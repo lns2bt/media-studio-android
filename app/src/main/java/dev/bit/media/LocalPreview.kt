@@ -203,7 +203,7 @@ internal class ClipPlayer(private val info: LocalInfo, initial: Long) : Player.L
 internal fun rememberClipPlayer(uri: Uri, info: LocalInfo, model: LocalConverterModel): ClipPlayer {
     val context = LocalContext.current.applicationContext
     val owner = LocalLifecycleOwner.current
-    var cursor by rememberSaveable(uri) { mutableLongStateOf(0) }
+    var cursor by rememberSaveable(uri) { mutableLongStateOf(model.cursor) }
     var previewingOut by rememberSaveable(uri) { mutableStateOf(false) }
     val player = remember(uri) { ClipPlayer(info, cursor) }
     val loop = model.loop
@@ -213,10 +213,14 @@ internal fun rememberClipPlayer(uri: Uri, info: LocalInfo, model: LocalConverter
         player.updateIndex(index)
         player.open(context, uri, model.start.takeIf { previewingOut && cursor == model.end })
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) player.pause()
+            if (event == Lifecycle.Event.ON_STOP) {
+                player.pause()
+                if (model.uri == uri) model.saveDraft()
+            }
         }
         owner.lifecycle.addObserver(observer)
         onDispose {
+            if (model.uri == uri) model.saveDraft()
             owner.lifecycle.removeObserver(observer)
             player.release()
         }
@@ -224,8 +228,12 @@ internal fun rememberClipPlayer(uri: Uri, info: LocalInfo, model: LocalConverter
     LaunchedEffect(player) {
         snapshotFlow { player.position to player.atOut }.collect { (ms, out) ->
             cursor = ms
+            if (model.uri == uri) model.cursor = ms
             previewingOut = out
         }
+    }
+    LaunchedEffect(player.playing, model.snapKeys) {
+        if (!player.playing) snapshotFlow { player.position }.collect { model.scheduleSave() }
     }
     val edits = model.edits
     val volume = if (edits.mute || model.format.animated) 0 else edits.volume

@@ -17,6 +17,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 
@@ -65,7 +66,8 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
         private set
     var edits by mutableStateOf(Edits())
         private set
-    val defaultCrf get() = if (format == LocalFormat.VP9) 33 else 21
+    val defaultCrf get() = if (format == LocalFormat.VP9 || format == LocalFormat.ORIGINAL &&
+        edits.container == ContainerMode.WEBM) 33 else 21
     var loop by mutableStateOf(prefs.getBoolean("loop", false))
         private set
     fun toggleLoop() {
@@ -79,8 +81,58 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
 
     // History is per document. A gesture token coalesces all moves during one drag.
     internal data class Settings(val start: Long, val end: Long, val audioOnly: Boolean, val format: LocalFormat,
-                                 val edits: Edits, val name: String?, val motion: Motion)
+                                 val edits: Edits, val name: String?, val motion: Motion) {
+        val output get() = OutputPreset(audioOnly, format, edits, motion)
+    }
     private fun settings() = Settings(start, end, audioOnly, format, edits, name, motion)
+    internal fun plan(): ExportPlan {
+        val media = checkNotNull(info)
+        val keys = frameIndex?.keys
+        val aligned = keys != null && (start == 0L || keys.binarySearch(start) >= 0) &&
+            (end == media.durationMs || keys.binarySearch(end) >= 0)
+        return ExportPlan(media, start, end, format, audioOnly, edits, motion, aligned)
+    }
+    private val store = EditorStore(application)
+    internal var presets by mutableStateOf(store.presets())
+        private set
+    internal var draft by mutableStateOf(store.load())
+        private set
+    internal var cursor = 0L
+    private var saving: Job? = null
+
+    internal fun preset(label: String, remove: Boolean = false) {
+        val key = presets.keys.firstOrNull { it.equals(label, true) } ?: label
+        store.preset(key, if (remove) null else settings().output)
+        presets = store.presets()
+    }
+
+    internal fun applyPreset(value: OutputPreset) = change {
+        if (value.supports(checkNotNull(info))) {
+            audioOnly = value.audioOnly
+            format = value.format
+            edits = value.edits
+            motion = value.motion
+        }
+    }
+
+    internal fun discardDraft() {
+        saving?.cancel()
+        store.save(draft, null)
+        draft = null
+    }
+
+    internal fun saveDraft() {
+        val media = info ?: return
+        val next = EditorDraft(uri ?: return, media.title, media.durationMs, media.tracks.bytes,
+            settings(), cursor.coerceIn(0, media.durationMs), snapKeys)
+        store.save(draft, next)
+        draft = next
+    }
+
+    internal fun scheduleSave() {
+        saving?.cancel()
+        saving = viewModelScope.launch { delay(300); saveDraft() }
+    }
     private val past = mutableStateListOf<Settings>()
     private val future = mutableStateListOf<Settings>()
     private var lastGesture: Any? = null
@@ -97,6 +149,7 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
         }
         lastGesture = gesture
         future.clear()
+        scheduleSave()
     }
 
     fun undo() = restoreStep(past, future)
@@ -106,9 +159,12 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
         lastGesture = null
         destination.add(settings())
         restoreEdits(source.removeAt(source.lastIndex))
+        scheduleSave()
     }
 
     private fun clearHistory() {
+        saving?.cancel()
+        cursor = 0
         indexing?.cancel()
         frameIndex = null
         snapKeys = false
@@ -123,7 +179,11 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
 
     fun open(source: Uri) = scan(source, null)
 
-    private fun scan(source: Uri, resume: Snapshot?) {
+    internal fun resumeDraft(source: Uri) = scan(source, null, locate = true)
+
+    private fun scan(source: Uri, resume: Snapshot?, locate: Boolean = false) {
+        saveDraft()
+        val saved = draft?.takeIf { locate || it.uri == source }
         clearHistory()
         val id = ++generation
         request?.cancel()
@@ -149,16 +209,25 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
                 }
                 runInterruptible(Dispatchers.IO) {
                     reader.inspectLocal(source, onInfo = { result ->
-                        viewModelScope.launch {
+                        viewModelScope.launch update@{
                             if (generation == id) {
+                                if (locate && saved != null && !saved.matches(result)) {
+                                    error = "This file does not match the saved edit. Choose the original source."
+                                    return@update
+                                }
                                 info = result
                                 indexVideo(source, result)
                                 if (resume != null && resume.info == result) restoreEdits(resume.settings)
-                                else {
+                                else if (saved != null && saved.matches(result)) {
+                                    restoreEdits(saved.settings)
+                                    cursor = saved.cursor
+                                    snapKeys = saved.snap
+                                } else {
                                     start = 0
                                     end = result.durationMs
                                     loadTrack(!result.video)
                                 }
+                                scheduleSave()
                             }
                         }
                     }, onProgress = { stage, percent ->
@@ -196,7 +265,7 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
         audioOnly = onlyAudio
         val output = ConverterOutput(info?.video == true, onlyAudio)
         format = output.formats.firstOrNull { it.name == prefs.getString(preferenceKey, null) } ?: output.default
-        edits = Edits(crf = defaultCrf)
+        edits = Edits(crf = if (format == LocalFormat.VP9) 33 else 21)
     }
 
     fun choose(value: LocalFormat) = change {
@@ -204,15 +273,21 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
         format = value
         edits = when {
             value.animated -> Edits()
-            value == LocalFormat.ORIGINAL -> Edits(mute = edits.mute)
-            else -> edits.copy(crf = defaultCrf, bitrate = if (value == LocalFormat.FLAC) 0 else edits.bitrate)
+            audioOnly && value in listOf(LocalFormat.FLAC, LocalFormat.WAV) ->
+                edits.copy(bitrate = 0, quality = QualityMode.AUTO)
+            else -> edits.copy(crf = defaultCrf)
         }
     }
 
     fun applyEdits(value: Edits) = change {
-        if (format == LocalFormat.ORIGINAL && value.needsEncoder)
-            format = if (audioOnly) LocalFormat.MP3 else LocalFormat.H264
+        val updateCrf = value.container != edits.container && format == LocalFormat.ORIGINAL && edits.crf == defaultCrf
         edits = value
+        if (updateCrf) edits = value.copy(crf = defaultCrf)
+    }
+
+    fun resetOutput() = change {
+        format = LocalFormat.ORIGINAL
+        edits = Edits()
     }
 
     fun fullRange() { info?.let { bounds(0, it.durationMs) } }
@@ -239,6 +314,7 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
     /** Closes the file and clears the editor. A running export is not affected. */
     internal fun reset(): Snapshot {
         val saved = Snapshot(uri, info, wave, loading, error, settings(), asset)
+        if (info != null) discardDraft()
         clearHistory()
         ++generation
         request?.cancel()
@@ -279,6 +355,7 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
         clearHistory()
         restoreEdits(saved.settings)
         saved.info?.let { indexVideo(source, it) }
+        saveDraft()
     }
 
     private fun restoreEdits(saved: Settings) {
@@ -291,31 +368,23 @@ class LocalConverterModel(application: Application) : AndroidViewModel(applicati
         name = saved.name
     }
 
-    /** The file name the next export receives; the extension is known unless the original is kept. */
+    /** Use the same resolved container as the exporter. */
     fun preview(): String? {
         val media = info ?: return null
         val clipped = start != 0L || end != media.durationMs
-        val ext = when (format) {
-            LocalFormat.ORIGINAL -> ""
-            LocalFormat.MP3 -> ".mp3"
-            LocalFormat.AAC -> ".m4a"
-            LocalFormat.OPUS -> ".opus"
-            LocalFormat.FLAC -> ".flac"
-            LocalFormat.H264 -> ".mp4"
-            LocalFormat.VP9 -> ".webm"
-            LocalFormat.GIF -> ".gif"
-            LocalFormat.WEBP -> ".webp"
-        }
+        val ext = ".${plan().extension}"
         return ExportName.base(media.title, name, if (clipped) clipLabel(start, end) else "") + ext
     }
 
     fun job(): LocalJob? {
         val source = uri ?: return null
         val media = info ?: return null
-        if (start < 0 || start >= end || end > media.durationMs) return null
+        val plan = plan()
+        if (plan.problem != null) return null
+        saveDraft()
         prefs.edit().putString(preferenceKey, format.name).putInt("size", motion.size)
             .putInt("fps", motion.fps).apply()
-        return LocalJob(source, media, start, end, format, audioOnly, name, motion, edits)
+        return LocalJob(source, media, start, end, format, audioOnly, name, motion, edits, plan.aligned)
     }
 
     override fun onCleared() {
@@ -332,8 +401,10 @@ fun LocalConverter() {
     val model: LocalConverterModel = viewModel()
     val running by Jobs.running.collectAsStateWithLifecycle()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        // The editor is session-scoped. The export service receives its own read grant.
         if (uri != null) model.open(uri)
+    }
+    val locate = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) model.resumeDraft(uri)
     }
     val undo = LocalSnackbars.current
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -345,7 +416,17 @@ fun LocalConverter() {
                 } else if (info == null) {
                     Text("Source file", style = MaterialTheme.typography.titleMedium)
                     Text("Choose audio, video, an image or a plain text file.", style = MaterialTheme.typography.bodyMedium)
-                    if (model.uri == null) TrimIllustration(fromLink = false)
+                    val draft = model.draft
+                    if (draft != null && !model.loading) {
+                        Text("Saved edit · ${draft.title}", style = MaterialTheme.typography.titleSmall)
+                        Hint("${LocalTime.format(draft.settings.start)} – ${LocalTime.format(draft.settings.end)}")
+                        Button({ model.resumeDraft(draft.uri) }) { Text("Resume saved edit") }
+                        Hint("If access has expired, select the same file again.")
+                        ChipRow {
+                            TextButton({ locate.launch(sourceTypes) }) { Text("Locate source") }
+                            TextButton(model::discardDraft) { Text("Discard edit") }
+                        }
+                    } else if (model.uri == null) TrimIllustration(fromLink = false)
                 } else {
                     Text("${if (info.video) "Video" else "Audio"}  •  ${LocalTime.format(info.durationMs)}",
                         style = MaterialTheme.typography.bodyMedium)
@@ -387,33 +468,15 @@ fun LocalConverter() {
 }
 
 internal fun LocalFormat.label() = when (this) {
-    LocalFormat.ORIGINAL -> "Keep original codec"
-    LocalFormat.H264 -> "H.264 · MP4"
-    LocalFormat.VP9 -> "VP9 · WebM"
+    LocalFormat.ORIGINAL -> "Auto · prefer copy"
+    LocalFormat.COPY -> "Copy only"
+    LocalFormat.H264 -> "H.264"
+    LocalFormat.VP9 -> "VP9"
     LocalFormat.GIF -> "GIF · animated image"
     LocalFormat.WEBP -> "WebP · animated image"
-    LocalFormat.AAC -> "AAC · M4A"
-    LocalFormat.OPUS -> "Opus · Ogg"
+    LocalFormat.OPUS -> "Opus"
+    LocalFormat.WAV -> "PCM · 16-bit"
     else -> name
-}
-
-@Composable
-internal fun LocalFormatMenu(model: LocalConverterModel) {
-    var expanded by remember { mutableStateOf(false) }
-    val choices = remember(model.audioOnly, model.info?.video) {
-        ConverterOutput(model.info?.video == true, model.audioOnly).formats
-    }
-    Box {
-        OutlinedButton(onClick = { expanded = true }) { Text("Format: ${model.format.label()}  ▾") }
-        DropdownMenu(expanded, { expanded = false }) {
-            choices.forEach { format ->
-                DropdownMenuItem(text = { Text(format.label()) }, onClick = {
-                    model.choose(format)
-                    expanded = false
-                })
-            }
-        }
-    }
 }
 
 /** Size and frame rate for GIF and WebP, with a hint about how quickly animated images grow. */

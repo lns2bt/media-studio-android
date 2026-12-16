@@ -117,8 +117,9 @@ internal fun ConverterEditor(model: LocalConverterModel, info: LocalInfo, runnin
                 color = if (tool == item) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer)
         }
         key(tool, if (tool == Tool.Trim) selected else null) {
-            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = if (tool == Tool.Output) 4.dp else 14.dp),
+                verticalArrangement = Arrangement.spacedBy(if (tool == Tool.Output) 4.dp else 8.dp)) {
                 model.error?.let { ProblemNotice(Problems.explain(it)) }
                 when (tool) {
                     Tool.Trim -> TrimTools(model, info, player, running, selected, ::select,
@@ -145,7 +146,7 @@ internal fun ConverterEditor(model: LocalConverterModel, info: LocalInfo, runnin
         }
     }
     val export: @Composable () -> Unit = {
-        if (!running) ExportBar(model, info, { tool = Tool.Output }) {
+        if (!running) ExportBar(model, { tool = Tool.Output }) {
             model.job()?.let {
                 player.pause()
                 DownloadService.startLocal(context, it)
@@ -251,46 +252,25 @@ private fun AudioMonitor(player: ClipPlayer, modifier: Modifier) {
 }
 
 @Composable
-private fun OutputTools(model: LocalConverterModel, info: LocalInfo) {
-    if (info.video && info.audio) {
-        ChipRow {
-            FilterChip(!model.audioOnly, { if (model.audioOnly) model.setTrack(false) }, label = { Text("Video") })
-            FilterChip(model.audioOnly, { if (!model.audioOnly) model.setTrack(true) }, label = { Text("Audio only") })
-        }
-        Hint("Switching tracks resets effects. Undo restores them.")
-    }
-    LocalFormatMenu(model)
-    if (model.format.animated) AnimatedOptions(model)
-    else if (model.format == LocalFormat.ORIGINAL) {
-        Hint("Copy without re-encoding. For precise video cuts, choose H.264 or VP9.")
-    } else {
-        Hint("Re-encodes the selected tracks. Adjust quality under Effects.")
-    }
-    Hint("Saves as ${model.preview().orEmpty()}")
-}
-
-@Composable
-private fun ExportBar(model: LocalConverterModel, info: LocalInfo, output: () -> Unit, export: () -> Unit) {
-    val copy = model.format == LocalFormat.ORIGINAL
-    val clipped = model.start != 0L || model.end != info.durationMs
-    val mode = when {
-        model.format.animated -> "No audio"
-        model.audioOnly -> "Audio"
-        !info.audio || model.edits.mute -> "Video only"
-        else -> "Video + audio"
-    }
-    val length = LocalTime.format(model.edits.outputMs(model.end - model.start))
+private fun ExportBar(model: LocalConverterModel, output: () -> Unit, export: () -> Unit) {
+    val plan = model.plan()
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f).clickable(onClick = output)) {
-                Text(if (copy) "Stream copy · $mode" else "${model.format.label()} · $mode",
-                    style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val note = if (copy && clipped && !model.audioOnly) "Keyframe cut" else if (copy) "Original" else "Encode"
-                Text("$length · $note", style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (plan.problem != null) {
+                    Text("Review Output ›", color = Amber, style = MaterialTheme.typography.labelLarge)
+                    Text(plan.problem.orEmpty(), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelSmall)
+                } else {
+                    Text(plan.summary(), style = MaterialTheme.typography.labelLarge, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                    val note = if (plan.keyCut) "Keyframe cut" else plan.sizeLabel()
+                    Text("${LocalTime.format(plan.duration)} · $note", style = MaterialTheme.typography.labelMedium,
+                        color = if (plan.keyCut) Amber else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
-            Button(export) { Text("Export") }
+            Button(export, enabled = plan.problem == null) { Text("Export") }
         }
     }
 }
